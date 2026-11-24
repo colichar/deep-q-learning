@@ -76,8 +76,8 @@ to see this same list from the CLI.
 | `--average-loss-freq` | `400` | Average and record losses every N collected transitions. |
 | `--discount` | `0.99` | Discount factor (gamma) used in the Q-learning target. |
 | `--num-envs` | `1` | Number of parallel ALE sub-envs to train against. `1` uses a `SyncVectorEnv` (single-env behavior); `>1` uses a subprocess-based `AsyncVectorEnv`. `--memory-size` is split evenly across sub-envs, not multiplied by N. Must match the checkpoint's saved `num_envs` when resuming. |
-| `--resume-from` | `None` | Path to a checkpoint directory to resume training from. Requires `checkpoint_metadata.json` with `num_envs` and training history with `completed_transitions`. |
-| `--save-path` | `scripts/output` | Path to save the checkpoint to. Holds replay memory (`replay_memory/`), model + optimizer weights (`model/`), and training history (`history/`), plus `checkpoint_metadata.json`. |
+| `--resume-from` | `None` | Path to a checkpoint directory with a published `current.json` generation. Old checkpoint layouts are not supported. |
+| `--save-path` | `scripts/output` | Path to save the checkpoint to. `current.json` selects a complete generation under `generations/`, which references a snapshot under `replay_snapshots/` or explicitly has no replay. Only the current generation and its referenced replay snapshot are retained after a successful save. |
 | `--metrics-dir` | `scripts/output/metrics` | Directory to write `episodes.csv`/`losses.csv` incrementally during training. Both CSVs use a `transition_num` column. |
 | `--checkpoint-freq` | `25000` | Save a checkpoint to `--save-path` every N collected transitions. |
 | `--replay-checkpoint-freq` | `None` (defaults to `--checkpoint-freq`) | Save the replay memory buffer (the expensive part of a checkpoint) every N collected transitions, independently of `--checkpoint-freq`. Must be a multiple of `--checkpoint-freq`. Set higher than `--checkpoint-freq` to checkpoint model/history often while writing the multi-GB replay buffer less often. |

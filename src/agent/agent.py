@@ -1,5 +1,6 @@
 from src.utils.preprocessor import Preprocessor
 from src.utils.replay_memory import VectorizedReplayMemory
+from src.utils.checkpoint_store import CheckpointStore
 from src.models.cnn import CNNModelPY
 from src.utils.space_invaders import NoopResetEnv, make_space_invaders_env, make_space_invaders_training_env
 
@@ -13,7 +14,6 @@ import matplotlib.pyplot as plt
 from PIL import Image
 import csv
 import glob
-import json
 import os
 import pickle
 import time
@@ -482,7 +482,7 @@ class SpaceInvaderAgent:
              write_replay_memory=True,
              ):
         """
-        Saves checkpoint metadata, replay memory, training history and model weights to disk.
+        Publishes a complete checkpoint generation.
 
         Parameters:
         - path (str): The path where the data should be saved.
@@ -490,20 +490,16 @@ class SpaceInvaderAgent:
           expensive part of a checkpoint. Set to False to skip it (see replay_checkpoint_freq).
         """
 
-        os.makedirs(path, exist_ok=True)
-        with open(path + '/checkpoint_metadata.json', 'w') as file:
-            json.dump({"num_envs": self.num_envs}, file)
+        def write_components(generation):
+            self.save_model(str(generation / "model"))
+            self.save_train_history(str(generation / "history"))
 
-        if write_replay_memory:
-            print('Saving replay memory to disk...')
-            self.save_replay_memory(path + '/replay_memory')
-            print('Replay memory saved.')
-        print('Saving model to disk...')
-        self.save_model(path + '/model')
-        print('Model saved.')
-        print('Saving training history to disk...')
-        self.save_train_history(path + '/history')
-        print('Training history saved.')
+        store = CheckpointStore(path)
+        store.publish(
+            {"num_envs": self.num_envs},
+            write_components,
+            (lambda replay: self.save_replay_memory(str(replay))) if write_replay_memory else None,
+        )
 
     def save_replay_memory(self, path):
         # Save replay memory
@@ -535,24 +531,15 @@ class SpaceInvaderAgent:
              path
              ):
         """
-        Loads the agents replay memory, training history and model weights to disk.
+        Loads one published checkpoint generation.
 
         Parameters:
         - path (str): The path where the data should be saved.
         """
 
-        metadata_path = path + '/checkpoint_metadata.json'
-        try:
-            with open(metadata_path) as file:
-                saved_num_envs = json.load(file).get("num_envs")
-        except FileNotFoundError:
-            saved_num_envs = None
-
-        if saved_num_envs is None:
-            raise ValueError(
-                f"Checkpoint '{path}' has no num_envs metadata. Checkpoints without this metadata "
-                "are unsupported; start a new run without --resume-from using a new --save-path."
-            )
+        store = CheckpointStore(path)
+        generation, manifest = store.current()
+        saved_num_envs = manifest["num_envs"]
         if saved_num_envs != self.num_envs:
             raise ValueError(
                 f"Checkpoint num_envs ({saved_num_envs}) does not match requested num_envs ({self.num_envs}). "
@@ -561,23 +548,21 @@ class SpaceInvaderAgent:
             )
 
         print('Loading training history from disk...')
-        self.load_train_history(path + '/history')
+        self.load_train_history(str(generation / 'history'))
         print('Training history loaded.')
-        print('Loading replay memory from disk...')
-        try:
-            self.load_replay_memory(path + '/replay_memory')
+        replay_id = manifest["replay_snapshot"]
+        if replay_id is None:
+            self.ReplayMemory.clear()
+        else:
+            replay = store.replays / replay_id
+            if not replay.is_dir():
+                raise FileNotFoundError(f"Referenced replay snapshot '{replay_id}' is missing.")
+            print('Loading replay memory from disk...')
+            self.load_replay_memory(str(replay))
             print('Replay memory loaded.')
-        except FileNotFoundError:
-            print(
-                f"No replay-memory snapshot found under '{path}/replay_memory' (possible with "
-                "replay_checkpoint_freq > checkpoint_freq if this checkpoint was written before "
-                "the first replay-memory save). Continuing with a freshly initialized, empty replay memory."
-            )
-        # In both paths above: marking is a no-op on empty buffers, and restoring real
-        # replay means the stored frames predate this run's (always fresh) environments.
         self._replay_restored_unmarked = True
         print('Loading model weights from disk...')
-        self.load_model(path + '/model')
+        self.load_model(str(generation / 'model'))
         print('Model weights loaded.')
 
     def load_replay_memory(self, path):
@@ -585,34 +570,21 @@ class SpaceInvaderAgent:
 
     def load_model(self, path):
         if not os.path.isfile(path + '/model.pth'):
-            raise ValueError(
-                f"Checkpoint '{path}' has no model.pth main-network/optimizer state. "
-                "Resume from a checkpoint that includes it, or start a new run "
-                "without --resume-from using a new --save-path."
-            )
+            raise FileNotFoundError(f"Missing main model state at '{path}/model.pth'.")
         try:
             target_weights = load(path + '/target.pth', map_location=self.TargetModel.device)
         except FileNotFoundError as error:
-            raise ValueError(
-                f"Checkpoint '{path}' has no target.pth target-network state. "
-                "Checkpoints without target state are unsupported; resume from a checkpoint "
-                "that includes it, or start a new run without --resume-from using a new --save-path."
-            ) from error
+            raise FileNotFoundError(f"Missing target model state at '{path}/target.pth'.") from error
         self.MainModel.load_model(path)
         self.TargetModel.set_weights(target_weights)
 
     def load_train_history(self, path):
-        resume_error = (
-            "Exact completed-transition progress and training history are required to resume. "
-            "Older checkpoints are unsupported; start a new run without --resume-from "
-            "using a new --save-path."
-        )
         if not os.path.exists(path):
-            raise FileNotFoundError(f"Folder '{path}' does not exist. {resume_error}")
+            raise FileNotFoundError(f"Training history directory '{path}' does not exist.")
 
         matches = glob.glob(os.path.join(path, 'train_history_*'))
         if not matches:
-            raise FileNotFoundError(f"No train_history_* file found in '{path}'. {resume_error}")
+            raise FileNotFoundError(f"No train_history_* file found in '{path}'.")
 
         # Filename embeds completed transitions so repeated saves accumulate here.
         latest_match = max(matches, key=lambda p: int(p.rsplit('_', 1)[-1]))

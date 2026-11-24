@@ -269,10 +269,7 @@ class VectorizedReplayMemory:
         shard_paths = [os.path.join(path, f"env_{i}") for i in range(self.num_envs)]
         present = [os.path.isfile(os.path.join(shard, "replay_memory.npz")) for shard in shard_paths]
         if not any(present):
-            for buffer in self.buffers:
-                for name in ("frames", "actions", "rewards", "terminal", "boundary"):
-                    getattr(buffer, name).fill(0)
-                buffer.idx = buffer.count = 0
+            self.clear()
             raise FileNotFoundError(f"No replay memory snapshots found under '{path}'.")
         if not all(present):
             missing = [os.path.join(shard_paths[i], "replay_memory.npz") for i, exists in enumerate(present) if not exists]
@@ -281,6 +278,12 @@ class VectorizedReplayMemory:
         snapshots = [buffer._read_snapshot(shard) for buffer, shard in zip(self.buffers, shard_paths)]
         for buffer, snapshot in zip(self.buffers, snapshots):
             buffer._restore_snapshot(snapshot)
+
+    def clear(self):
+        for buffer in self.buffers:
+            for name in ("frames", "actions", "rewards", "terminal", "boundary"):
+                getattr(buffer, name).fill(0)
+            buffer.idx = buffer.count = 0
 
     def mark_restart_boundaries(self):
         """Seals the seam between restored replay history and fresh-environment frames

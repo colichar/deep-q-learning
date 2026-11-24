@@ -8,6 +8,7 @@ import pytest
 from gymnasium.vector import AsyncVectorEnv
 
 from src.agent.agent import SpaceInvaderAgent
+from src.utils.checkpoint_store import CheckpointStore
 
 pytestmark = pytest.mark.integration
 
@@ -137,16 +138,17 @@ def test_train_writes_periodic_checkpoint_resumable(tmp_path):
     agent = SpaceInvaderAgent(**AGENT_KWARGS, checkpoint_freq=250, checkpoint_path=str(checkpoint_path))
     agent.train()
 
-    # proves checkpointing fired on its own mid-run, without an explicit agent.save() call
-    history_dir = checkpoint_path / "history"
-    mid_run_files = list(history_dir.glob("train_history_*"))
-    assert len(mid_run_files) == 2
-    mid_run_transition = max(int(path.name.rsplit("_", 1)[-1]) for path in mid_run_files)
+    generation, _ = CheckpointStore(checkpoint_path).current()
+    mid_run_files = list((generation / "history").glob("train_history_*"))
+    assert len(mid_run_files) == 1
+    mid_run_transition = int(mid_run_files[0].name.rsplit("_", 1)[-1])
     assert 0 < mid_run_transition < agent.max_train_transitions
 
-    # mirrors train.py's final save(), reproducing the multi-file case load_train_history handles
+    # Mirrors train.py's final save, which publishes a new generation.
     agent.save(str(checkpoint_path))
-    assert len(list(history_dir.glob("train_history_*"))) > 1
+    final_generation, _ = CheckpointStore(checkpoint_path).current()
+    assert final_generation != generation
+    assert len(list((checkpoint_path / "generations").iterdir())) == 1
 
     resumed = SpaceInvaderAgent(**AGENT_KWARGS)
     resumed.load(str(checkpoint_path))

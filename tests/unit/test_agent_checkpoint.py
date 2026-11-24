@@ -1,5 +1,4 @@
 """Checkpoint compatibility tests without ALE environments."""
-import json
 import pickle
 from unittest.mock import Mock
 
@@ -9,6 +8,7 @@ import torch
 
 from src.agent.agent import SpaceInvaderAgent
 from src.models.cnn import CNNModelPY
+from src.utils.checkpoint_store import CheckpointStore
 from src.utils.replay_memory import VectorizedReplayMemory
 
 
@@ -42,6 +42,10 @@ def _record_training(agent):
     agent.rewards = [10.0]
 
 
+def _published(path):
+    return CheckpointStore(path).current()
+
+
 @pytest.mark.parametrize("write_replay_memory", [True, False])
 def test_save_before_training_is_resumable(tmp_path, write_replay_memory):
     agent = _agent(2)
@@ -49,9 +53,10 @@ def test_save_before_training_is_resumable(tmp_path, write_replay_memory):
 
     agent.save(str(path), write_replay_memory=write_replay_memory)
 
-    assert json.loads((path / "checkpoint_metadata.json").read_text()) == {"num_envs": 2}
-    assert (path / "history" / "train_history_0").exists()
-    assert (path / "replay_memory").exists() is write_replay_memory
+    generation, manifest = _published(path)
+    assert manifest["num_envs"] == 2
+    assert (generation / "history" / "train_history_0").exists()
+    assert (manifest["replay_snapshot"] is not None) is write_replay_memory
     resumed = _agent(2)
     resumed.load(str(path))
     assert resumed.completed_transitions == 0
@@ -73,7 +78,8 @@ def test_missing_later_replay_shard_is_not_treated_as_absent_snapshot(tmp_path):
     agent = _agent(2)
     _record_training(agent)
     agent.save(str(tmp_path))
-    (tmp_path / "replay_memory" / "env_1" / "replay_memory.npz").unlink()
+    _, manifest = _published(tmp_path)
+    (tmp_path / "replay_snapshots" / manifest["replay_snapshot"] / "env_1" / "replay_memory.npz").unlink()
     resumed = _agent(2)
     _record_training(resumed)
 
@@ -81,6 +87,60 @@ def test_missing_later_replay_shard_is_not_treated_as_absent_snapshot(tmp_path):
         resumed.load(str(tmp_path))
 
     assert all(buffer.count == 1 for buffer in resumed.ReplayMemory.buffers)
+
+
+def test_missing_referenced_replay_is_not_treated_as_absent(tmp_path):
+    agent = _agent(2)
+    _record_training(agent)
+    agent.save(str(tmp_path))
+    _, manifest = _published(tmp_path)
+    (tmp_path / "replay_snapshots" / manifest["replay_snapshot"]).rename(tmp_path / "removed-replay")
+    resumed = _agent(2)
+
+    with pytest.raises(FileNotFoundError, match="Referenced replay snapshot"):
+        resumed.load(str(tmp_path))
+
+
+def test_model_history_can_advance_without_rewriting_replay(tmp_path):
+    agent = _agent(2)
+    _record_training(agent)
+    agent.save(str(tmp_path))
+    first_generation, manifest = _published(tmp_path)
+    replay_id = manifest["replay_snapshot"]
+
+    agent.completed_transitions = 150
+    agent.rewards.append(20.0)
+    agent.save(str(tmp_path), write_replay_memory=False)
+    generation, manifest = _published(tmp_path)
+
+    assert generation != first_generation
+    assert manifest["replay_snapshot"] == replay_id
+    assert not first_generation.exists()
+    resumed = _agent(2)
+    resumed.load(str(tmp_path))
+    assert resumed.completed_transitions == 150
+    assert resumed.rewards == [10.0, 20.0]
+    assert resumed.ReplayMemory.count == agent.ReplayMemory.count
+
+
+def test_interrupted_agent_save_loads_previous_model_and_history(tmp_path):
+    agent = _agent(2)
+    _record_training(agent)
+    agent.save(str(tmp_path))
+    previous = _published(tmp_path)
+    agent.completed_transitions = 150
+    agent.save_train_history = Mock(side_effect=RuntimeError("interrupted history write"))
+
+    with pytest.raises(RuntimeError, match="interrupted history write"):
+        agent.save(str(tmp_path), write_replay_memory=False)
+
+    assert _published(tmp_path) == previous
+    resumed = _agent(2)
+    resumed.load(str(tmp_path))
+    assert resumed.completed_transitions == 103
+    assert resumed.rewards == [10.0]
+    assert resumed.ReplayMemory.count == agent.ReplayMemory.count
+    torch.testing.assert_close(resumed.MainModel.state_dict(), agent.MainModel.state_dict())
 
 
 @pytest.mark.parametrize("num_envs", [1, 2])
@@ -119,19 +179,20 @@ def test_matching_num_envs_restores_checkpoint(tmp_path, num_envs, write_replay_
 
 
 @pytest.mark.parametrize("filename, state_name", [
-    ("model.pth", "main-network/optimizer"),
-    ("target.pth", "target-network"),
+    ("model.pth", "main model"),
+    ("target.pth", "target model"),
 ])
-def test_missing_model_state_is_unsupported(tmp_path, filename, state_name):
+def test_missing_model_state_is_rejected(tmp_path, filename, state_name):
     agent = _agent(1)
     _record_training(agent)
     agent.save(str(tmp_path))
-    (tmp_path / "model" / filename).unlink()
+    generation, _ = _published(tmp_path)
+    (generation / "model" / filename).unlink()
     resumed = _agent(1)
     resumed.MainModel.load_model = Mock()
     resumed.TargetModel.set_weights = Mock()
 
-    with pytest.raises(ValueError, match=f"no {filename} {state_name} state.*without --resume-from"):
+    with pytest.raises(FileNotFoundError, match=f"Missing {state_name} state"):
         resumed.load(str(tmp_path))
 
     resumed.MainModel.load_model.assert_not_called()
@@ -162,14 +223,11 @@ def test_mismatched_num_envs_rejected_before_any_state_load(
     assert all(buffer.count == 0 for buffer in resumed.ReplayMemory.buffers)
 
 
-@pytest.mark.parametrize("metadata", [None, {}])
-def test_missing_num_envs_metadata_is_unsupported(tmp_path, metadata):
-    if metadata is not None:
-        (tmp_path / "checkpoint_metadata.json").write_text(json.dumps(metadata))
+def test_unpublished_checkpoint_cannot_be_loaded(tmp_path):
     agent = SpaceInvaderAgent.__new__(SpaceInvaderAgent)
     agent.num_envs = 1
 
-    with pytest.raises(ValueError, match="no num_envs metadata.*without --resume-from"):
+    with pytest.raises(FileNotFoundError, match="current.json"):
         agent.load(str(tmp_path))
 
 
@@ -218,10 +276,11 @@ def test_exact_progress_through_periodic_save_repeat_and_resume(
     checkpoint_count = 6 if num_envs == 3 else 5
     assert agent.completed_transitions == agent.ReplayMemory.count == collected
     assert agent.Preprocessor.initialize_state_vec.call_count == 1
-    with open(tmp_path / f"periodic/history/train_history_{checkpoint_count}", "rb") as file:
+    generation, manifest = _published(tmp_path / "periodic")
+    with open(generation / f"history/train_history_{checkpoint_count}", "rb") as file:
         periodic_history = pickle.load(file)
     assert periodic_history["completed_transitions"] == checkpoint_count
-    assert not (tmp_path / "periodic/replay_memory").exists()
+    assert manifest["replay_snapshot"] is None
 
     resumed = _training_agent(num_envs, memory_warmup, average_loss_freq)
     resumed.load(agent.checkpoint_path)
@@ -256,14 +315,15 @@ def test_exact_progress_through_periodic_save_repeat_and_resume(
 
 
 def test_missing_history_rejected_before_loading_models_or_replay(tmp_path):
-    (tmp_path / "checkpoint_metadata.json").write_text('{"num_envs": 1}')
-    history_dir = tmp_path / "history"
-    history_dir.mkdir()
+    saved = _agent(1)
+    saved.save(str(tmp_path))
+    generation, _ = _published(tmp_path)
+    (generation / "history" / "train_history_0").unlink()
     agent = _agent(1)
     agent.load_model = Mock()
     agent.load_replay_memory = Mock()
 
-    with pytest.raises(FileNotFoundError, match="No train_history_.*new --save-path"):
+    with pytest.raises(FileNotFoundError, match="No train_history_"):
         agent.load(str(tmp_path))
 
     agent.load_model.assert_not_called()

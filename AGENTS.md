@@ -106,11 +106,11 @@ Key design points worth knowing before touching this code:
   50k-frame warmup, target sync every 10k frames, lr 2.5e-4, discount 0.99) — when replicating the paper, prefer
   changing call-site kwargs (as the integration tests do, with a scaled-down memory/frame budget) over changing
   these defaults.
-- `agent.save(path)` / `agent.load(path)` persist three things independently under `path/`: replay memory
-  (`.npz`), model + optimizer state (`torch.save`), and training history (pickle) — this exists so training can
-  resume across sessions on time-boxed compute (e.g. Kaggle's 9h session cap, see README "Results of first
-  training"). `load_train_history` also restores `completed_transitions` so a resumed run continues the transition count
-  instead of restarting it.
+- `agent.save(path)` publishes immutable model/history generations through `current.json`. Replay snapshots
+  (`.npz` shards) are separate, can be shared across generations, and may be explicitly absent before the first
+  replay save. `load(path)` resolves one published generation; cleanup retains its referenced snapshot. This
+  supports process-interruption recovery and resume across sessions; `load_train_history` restores
+  `completed_transitions` so training continues from the saved count.
 - Uses `gymnasium` + `ale-py` 0.12.x (`import gymnasium as gym` + `gym.register_envs(ale_py)`), not the legacy
   `gym` package (`gym==0.26.2`/`ale-py==0.8.1` has no Python 3.12 wheels).
 
