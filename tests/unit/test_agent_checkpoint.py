@@ -123,6 +123,35 @@ def test_model_history_can_advance_without_rewriting_replay(tmp_path):
     assert resumed.ReplayMemory.count == agent.ReplayMemory.count
 
 
+def test_branch_checkpoint_keeps_loaded_replay_without_source_dependency(tmp_path):
+    source = tmp_path / "source"
+    branch = tmp_path / "branch"
+    original = _agent(2)
+    _record_training(original)
+    original.save(str(source))
+    source_generation, source_manifest = _published(source)
+    source_pointer = (source / "current.json").read_bytes()
+
+    resumed = _agent(2)
+    resumed.load(str(source))
+    resumed.save(str(branch))
+    resumed.completed_transitions = 150
+    resumed.save(str(branch), write_replay_memory=False)
+
+    _, branch_manifest = _published(branch)
+    assert branch_manifest["replay_snapshot"] is not None
+    assert branch_manifest["replay_snapshot"] != source_manifest["replay_snapshot"]
+    assert (source / "current.json").read_bytes() == source_pointer
+    assert source_generation.exists()
+
+    loaded = _agent(2)
+    loaded.load(str(branch))
+    assert loaded.completed_transitions == 150
+    for saved, restored in zip(original.ReplayMemory.buffers, loaded.ReplayMemory.buffers):
+        np.testing.assert_array_equal(restored.frames, saved.frames)
+        assert restored.count == saved.count
+
+
 def test_interrupted_agent_save_loads_previous_model_and_history(tmp_path):
     agent = _agent(2)
     _record_training(agent)

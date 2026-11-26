@@ -3,11 +3,13 @@ CLI entry point for kicking off a SpaceInvaderAgent training run.
 
 Usage:
     uv run python scripts/train.py --max-train-transitions 70000
-    uv run python scripts/train.py --resume-from scripts/output --save-path scripts/output
+    uv run python scripts/train.py --resume-from scripts/output
+    uv run python scripts/train.py --resume-from scripts/output --save-path scripts/branch
 """
 import argparse
 import os
 import sys
+from pathlib import Path
 
 # Make the repo root (the parent of this script's directory) importable as the
 # root for `src...` regardless of the caller's cwd.
@@ -58,10 +60,12 @@ def parse_args():
 
     parser.add_argument("--resume-from", type=str, default=None,
                          help="Path to a checkpoint directory to resume training from.")
-    parser.add_argument("--save-path", type=str, default="scripts/output",
-                         help="Path to save the checkpoint to after training.")
-    parser.add_argument("--metrics-dir", type=str, default="scripts/output/metrics",
-                         help="Directory to write episodes.csv/losses.csv to incrementally during training.")
+    parser.add_argument("--save-path", type=str, default=None,
+                         help="Checkpoint destination. Defaults to --resume-from when resuming, "
+                              "otherwise scripts/output. A fresh or distinct destination must be empty.")
+    parser.add_argument("--metrics-dir", type=str, default=None,
+                         help="Directory to write episodes.csv/losses.csv during training. "
+                              "Defaults to <save-path>/metrics.")
     parser.add_argument("--checkpoint-freq", type=int, default=25_000,
                          help="Save a checkpoint to --save-path every N collected transitions.")
     parser.add_argument("--replay-checkpoint-freq", type=int, default=None,
@@ -77,8 +81,27 @@ def parse_args():
     return parser.parse_args()
 
 
+def resolve_run_paths(args):
+    source = Path(args.resume_from).resolve() if args.resume_from else None
+    destination = Path(args.save_path or args.resume_from or "scripts/output").resolve()
+    branched = source is not None and destination != source
+
+    if branched and destination.is_relative_to(source):
+        raise ValueError(f"Branch destination '{destination}' cannot be inside source checkpoint '{source}'.")
+    if source is None or branched:
+        if destination.exists() and (not destination.is_dir() or any(destination.iterdir())):
+            raise ValueError(f"Checkpoint destination '{destination}' must be empty for a fresh or branched run.")
+
+    metrics_dir = Path(args.metrics_dir).resolve() if args.metrics_dir else destination / "metrics"
+    if branched and metrics_dir.is_relative_to(source):
+        raise ValueError(f"Branch metrics directory '{metrics_dir}' cannot be inside source checkpoint '{source}'.")
+
+    return destination, metrics_dir, branched
+
+
 def main():
     args = parse_args()
+    save_path, metrics_dir, branched = resolve_run_paths(args)
 
     agent = SpaceInvaderAgent(
         learning_rate=args.learning_rate,
@@ -91,9 +114,9 @@ def main():
         log_freq=args.log_freq,
         average_loss_freq=args.average_loss_freq,
         discount=args.discount,
-        metrics_dir=args.metrics_dir,
+        metrics_dir=str(metrics_dir),
         checkpoint_freq=args.checkpoint_freq,
-        checkpoint_path=args.save_path,
+        checkpoint_path=str(save_path),
         replay_checkpoint_freq=args.replay_checkpoint_freq,
         optimizer=args.optimizer,
         num_envs=args.num_envs,
@@ -105,9 +128,11 @@ def main():
 
     if args.resume_from:
         agent.load(args.resume_from)
+        if branched:
+            agent.save(str(save_path))
 
     agent.train()
-    agent.save(args.save_path)
+    agent.save(str(save_path))
     agent.close()
 
 
