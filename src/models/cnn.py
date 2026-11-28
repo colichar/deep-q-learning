@@ -13,7 +13,7 @@ class CNNModelPY(Module):
     """
 
     def __init__(self, n_actions: int, learning_rate: float = 0.001, state_shape: tuple = (84, 84, 4), device=None,
-                 optimizer: str = "adam"):
+                 optimizer: str | None = "adam"):
         super(CNNModelPY, self).__init__()
 
         self.n_actions = n_actions
@@ -24,7 +24,9 @@ class CNNModelPY(Module):
         self.init_model()
         # Move params to device before constructing the optimizer
         self.to(self.device)
-        if optimizer == "adam":
+        if optimizer is None:
+            self.optimizer = None
+        elif optimizer == "adam":
             self.optimizer = Adam(self.parameters(), lr=learning_rate)
         elif optimizer == "rmsprop":
             self.optimizer = RMSprop(self.parameters(), lr=learning_rate, alpha=0.95, eps=0.01, centered=True)

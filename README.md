@@ -108,6 +108,16 @@ The algorithm is selected by the constructor/CLI, not stored in checkpoints. Pas
 `--double-dqn` again with `--resume-from` to continue Double DQN training. Checkpoints
 can be loaded in either mode; switching modes changes subsequent training targets.
 
+## Evaluate a checkpoint
+
+```sh
+uv run python scripts/evaluate.py --checkpoint scripts/output --episodes 3
+```
+
+Pass the checkpoint directory containing `current.json`. The evaluator uses the published main
+network to play one game at a time. It prints the
+reward for each episode and saves `eval_<episode>_<reward>.gif` in the repository root.
+
 ## Tests
 
 Tests live in `tests/` and run with `pytest`:

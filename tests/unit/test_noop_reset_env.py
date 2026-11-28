@@ -6,7 +6,7 @@ first.
 """
 import gymnasium as gym
 
-from src.agent.agent import NoopResetEnv
+from src.utils.space_invaders import NoopResetEnv
 
 
 class ScriptedEnv(gym.Env):

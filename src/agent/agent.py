@@ -3,16 +3,14 @@ from src.utils.replay_memory import VectorizedReplayMemory
 from src.utils.checkpoint_store import CheckpointStore
 from src.utils.metrics_history import METRICS_HEADERS, reconcile_metrics
 from src.models.cnn import CNNModelPY
-from src.utils.space_invaders import NoopResetEnv, make_space_invaders_env, make_space_invaders_training_env
+from src.utils.space_invaders import make_space_invaders_training_env
 
 from gymnasium.vector import AsyncVectorEnv, SyncVectorEnv
 from torch import where, no_grad, tensor, stack, save, load, device as torch_device
 from torch.cuda import is_available
-from torchvision.transforms import Resize
 import numpy as np
 from numpy import mean, random, array, zeros as np_zeros, sign
 import matplotlib.pyplot as plt
-from PIL import Image
 import csv
 import glob
 import os
@@ -32,8 +30,7 @@ class ExplorationVsExploitation:
                  eps_initial: float = 1.0,
                  eps_final: float = 0.1,
                  start_transition: int = 0,
-                 end_transition: int = 1000000,
-                 evaluation: bool = False):
+                 end_transition: int = 1000000):
         """
         Initiates an ExplorationVsExploitation object with a CNNModel object and hyperparameters.
         """
@@ -48,13 +45,9 @@ class ExplorationVsExploitation:
 
         self.dqn_model = dqn_model
 
-        self.evaluation = evaluation
-
     def get_epsilon(self, transition_num: int = 0) -> float:
         """Returns epsilon at the given collected-transition count."""
-        if self.evaluation:
-            return 0
-        elif transition_num <= self.start_transition:
+        if transition_num <= self.start_transition:
             return self.eps_initial
         elif self.start_transition < transition_num < self.end_transition:
             return self.slope * transition_num + self.intercept
@@ -109,12 +102,9 @@ class SpaceInvaderAgent:
             num_envs=1,
             double_dqn=False,
     ):
-        # Kept as a standalone single env for evaluate()'s gif-recording eval loop,
-        # independent of the vectorized training envs below.
-        self.my_env = make_space_invaders_env()
-
         self.num_envs = num_envs
         self.vec_env = self._make_vec_env(num_envs)
+        n_actions = self.vec_env.single_action_space.n
 
         self.completed_transitions = 0
 
@@ -142,13 +132,13 @@ class SpaceInvaderAgent:
 
         self.device = torch_device("cuda" if is_available() else "cpu")
 
-        self.MainModel = CNNModelPY(self.my_env.action_space.n, learning_rate, device=self.device, optimizer=optimizer)
-        self.TargetModel = CNNModelPY(self.my_env.action_space.n, device=self.device)
+        self.MainModel = CNNModelPY(n_actions, learning_rate, device=self.device, optimizer=optimizer)
+        self.TargetModel = CNNModelPY(n_actions, device=self.device)
         self.TargetModel.set_weights(self.MainModel.get_weights())
 
         self.Preprocessor = Preprocessor()
         self.ReplayMemory = VectorizedReplayMemory(self.num_envs, self.memory_size, self.batch_size)
-        self.ExploreVsExploit = ExplorationVsExploitation(self.MainModel, self.my_env.action_space.n)
+        self.ExploreVsExploit = ExplorationVsExploitation(self.MainModel, n_actions)
 
         # Used to set the restart boundary between loaded replay and fresh new games
         self._replay_restored_unmarked = False
@@ -161,9 +151,6 @@ class SpaceInvaderAgent:
         self._logged_reward_idx = 0  # index into self.rewards not yet folded into a log print
         self._logged_loss_idx = 0
         self.cumulative_wall_clock_seconds = 0.0
-
-        self.eval_rewards = []
-        self.frames_for_gif = []
 
     @staticmethod
     def _make_vec_env(num_envs):
@@ -362,10 +349,8 @@ class SpaceInvaderAgent:
         self.cumulative_wall_clock_seconds += time.time() - session_start
 
     def close(self):
-        """Closes the vectorized training env and the standalone eval env, so
-        AsyncVectorEnv's subprocess workers (num_envs > 1) don't leak."""
+        """Release the training environment and any subprocess workers."""
         self.vec_env.close()
-        self.my_env.close()
 
     @staticmethod
     def _guard_against_unrelated_run(path):
@@ -394,76 +379,6 @@ class SpaceInvaderAgent:
         with open(path, "a", newline="") as file:
             csv.writer(file).writerow(row)
         self._metrics_rows[os.path.basename(path)] += 1
-
-    def evaluate(self, eval_episodes):
-        self.eval_rewards = []
-        self.frames_for_gif = []
-        num_of_ep = 1
-
-        was_evaluation = self.ExploreVsExploit.evaluation
-        self.ExploreVsExploit.evaluation = True
-
-        try:
-            with no_grad():
-                ## start outer loop of the number of episode we'll train the model for
-                for episode in range(eval_episodes):
-
-                    episode_reward = 0
-                    alive = True
-
-                    ## initialise first sequence of new episode
-                    curr_state, _ = self.Preprocessor.initialize_state(self.my_env)
-
-                    while alive:
-                        ## choose an exploration/explotation action
-                        curr_action = self.ExploreVsExploit(curr_state)
-
-                        ## take action
-                        new_raw_obs, reward, terminated, truncated, info = self.Preprocessor.step_with_skip(
-                            self.my_env, curr_action
-                        )
-
-                        alive = info["lives"] != 0
-
-                        self.frames_for_gif.append(new_raw_obs)
-
-                        episode_reward += reward
-
-                        ## create new sequence with new frame
-                        curr_state, _ = self.Preprocessor.new_state(new_raw_obs, curr_state)
-
-                    self.eval_rewards.append(episode_reward)
-                    self.export_as_gif(self.frames_for_gif, "eval_" + str(num_of_ep) + "_" + str(episode_reward) + ".gif")
-                    self.frames_for_gif = []
-                    num_of_ep += 1
-        finally:
-            self.ExploreVsExploit.evaluation = was_evaluation
-
-        return self.eval_rewards
-
-    def export_as_gif(self, frames: list, name: str):
-        resized_frames = [self.resize_frame(frame) for frame in frames]
-
-        images = [Image.fromarray(frame) for frame in resized_frames]
-
-        images[0].save(name, save_all=True, append_images=images[1:], duration=100, loop=0)
-
-    def resize_frame(self, frame):
-        # Ensure frame has the correct shape (height, width, channels)
-        if len(frame.shape) == 3 and frame.shape[2] == 3:
-            # Convert frame to uint8 if not already
-            if frame.dtype != np.uint8:
-                frame = frame.astype(np.uint8)
-            # Resize frame to (420, 320, 3)
-            image = Image.fromarray(frame)
-            resize_transform = Resize((420, 320))
-            resized_image = resize_transform(image)
-            # Convert resized image back to numpy array
-            resized_frame = np.array(resized_image)
-            return resized_frame
-        else:
-            # Handle unexpected frame shape
-            raise ValueError("Invalid frame shape or data type.")
 
     def plot_history(self):
         fig, (ax1, ax2) = plt.subplots(nrows=1, ncols=2, figsize=(10, 3))
