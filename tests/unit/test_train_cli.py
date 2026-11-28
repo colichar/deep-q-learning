@@ -40,7 +40,7 @@ def test_max_train_transitions_flag_is_passed_to_agent(monkeypatch, tmp_path):
     assert agent_class.call_args.kwargs["max_train_transitions"] == 17
 
 
-def test_fresh_run_uses_empty_destination_and_its_metrics_directory(tmp_path, monkeypatch):
+def test_fresh_run_uses_empty_destination(tmp_path, monkeypatch):
     destination = tmp_path / "run"
     destination.mkdir()
     monkeypatch.setattr(sys, "argv", ["train.py", "--save-path", str(destination)])
@@ -50,7 +50,6 @@ def test_fresh_run_uses_empty_destination_and_its_metrics_directory(tmp_path, mo
     train.main()
 
     assert agent_class.call_args.kwargs["checkpoint_path"] == str(destination)
-    assert agent_class.call_args.kwargs["metrics_dir"] == str(destination / "metrics")
     agent_class.return_value.load.assert_not_called()
     agent_class.return_value.save.assert_called_once_with(str(destination))
 
@@ -65,7 +64,6 @@ def test_fresh_run_default_destination(tmp_path, monkeypatch):
 
     destination = tmp_path / "scripts" / "output"
     assert agent_class.call_args.kwargs["checkpoint_path"] == str(destination)
-    assert agent_class.call_args.kwargs["metrics_dir"] == str(destination / "metrics")
 
 
 @pytest.mark.parametrize("as_file", [False, True])
@@ -97,7 +95,6 @@ def test_resume_defaults_to_source_for_periodic_and_final_saves(tmp_path, monkey
     train.main()
 
     assert agent_class.call_args.kwargs["checkpoint_path"] == str(source)
-    assert agent_class.call_args.kwargs["metrics_dir"] == str(source / "metrics")
     agent_class.return_value.load.assert_called_once_with(str(source))
     agent_class.return_value.save.assert_called_once_with(str(source))
 
@@ -130,7 +127,6 @@ def test_branch_seeds_replay_before_training_without_writing_source(tmp_path, mo
 
     agent = agent_class.return_value
     assert agent_class.call_args.kwargs["checkpoint_path"] == str(destination)
-    assert agent_class.call_args.kwargs["metrics_dir"] == str(destination / "metrics")
     assert agent.method_calls[:3] == [call.load(str(source)), call.save(str(destination)), call.train()]
     assert agent.save.call_count == 2
     assert (source / "current.json").read_text() == "published"
@@ -155,33 +151,3 @@ def test_branch_rejects_occupied_or_nested_destination(tmp_path, monkeypatch, de
 
     agent_class.assert_not_called()
     assert (source / "current.json").read_text() == "published"
-
-
-def test_branch_rejects_metrics_override_inside_source(tmp_path, monkeypatch):
-    source = tmp_path / "source"
-    source.mkdir()
-    monkeypatch.setattr(sys, "argv", ["train.py", "--resume-from", str(source),
-                                    "--save-path", str(tmp_path / "branch"),
-                                    "--metrics-dir", str(source / "metrics")])
-    agent_class = MagicMock()
-    monkeypatch.setattr(train, "SpaceInvaderAgent", agent_class)
-
-    with pytest.raises(ValueError, match="metrics directory.*inside source"):
-        train.main()
-
-    agent_class.assert_not_called()
-
-
-def test_branch_allows_explicit_metrics_directory_outside_source(tmp_path, monkeypatch):
-    source = tmp_path / "source"
-    source.mkdir()
-    destination = tmp_path / "branch"
-    metrics = tmp_path / "other-metrics"
-    monkeypatch.setattr(sys, "argv", ["train.py", "--resume-from", str(source),
-                                    "--save-path", str(destination), "--metrics-dir", str(metrics)])
-    agent_class = MagicMock()
-    monkeypatch.setattr(train, "SpaceInvaderAgent", agent_class)
-
-    train.main()
-
-    assert agent_class.call_args.kwargs["metrics_dir"] == str(metrics)

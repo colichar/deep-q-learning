@@ -90,7 +90,8 @@ def _make_agent(*specs, ticks=2):
     agent.Preprocessor = ScriptedPreprocessor()
     agent.ReplayMemory = RecordingReplay()
     agent.ExploreVsExploit = RecordingPolicy()
-    agent.metrics_dir = agent.checkpoint_path = None
+    agent.checkpoint_path = None
+    agent._metrics_rows = {"episodes.csv": 0, "losses.csv": 0}
     agent.memory_warmup = 1_000_000
     agent.update_main_freq = agent.update_target_freq = 1_000_000
     agent.average_loss_freq = agent.log_freq = 1_000_000

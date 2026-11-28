@@ -45,7 +45,8 @@ def test_train_raises_before_resume_when_metrics_dir_has_prior_run(tmp_path, mon
                rows=[[100, 1, 5.0, 0.5, 1.0]])
 
     agent = SpaceInvaderAgent.__new__(SpaceInvaderAgent)
-    agent.metrics_dir = str(metrics_dir)
+    agent.checkpoint_path = tmp_path
+    agent._metrics_rows = {"episodes.csv": 0, "losses.csv": 0}
     agent.completed_transitions = 0
 
     with pytest.raises(FileExistsError):
@@ -61,7 +62,8 @@ def test_train_does_not_guard_a_resumed_run_even_with_prior_data(tmp_path):
     _write_csv(metrics_dir / "losses.csv", ["transition_num", "avg_loss"], rows=[[100, 0.1]])
 
     agent = SpaceInvaderAgent.__new__(SpaceInvaderAgent)
-    agent.metrics_dir = str(metrics_dir)
+    agent.checkpoint_path = tmp_path
+    agent._metrics_rows = {"episodes.csv": 0, "losses.csv": 0}
     agent.completed_transitions = 100  # resumed
     agent.max_train_transitions = 0  # keeps train()'s while-loop from ever running
     agent.rewards = []

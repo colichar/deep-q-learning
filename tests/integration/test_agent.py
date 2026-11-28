@@ -116,7 +116,7 @@ def test_early_vector_checkpoint_resumes_without_loss_reports(tmp_path, memory_w
 
 def test_training_writes_metrics_csvs_incrementally(tmp_path):
     metrics_dir = tmp_path / "metrics"
-    agent = SpaceInvaderAgent(**AGENT_KWARGS, metrics_dir=str(metrics_dir))
+    agent = SpaceInvaderAgent(**AGENT_KWARGS, checkpoint_path=str(tmp_path))
     agent.train()
 
     episodes_csv = metrics_dir / "episodes.csv"

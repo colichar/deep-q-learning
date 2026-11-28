@@ -32,7 +32,8 @@ def _training_agent(num_envs, ticks, update_freq, memory_warmup=0,
     agent.ReplayMemory.add_frames.side_effect = add_frames
     agent.ExploreVsExploit = Mock(return_value=np.zeros(num_envs, dtype=int))
     agent.update_step = Mock(return_value=torch.tensor(0.5))
-    agent.metrics_dir = agent.checkpoint_path = None
+    agent.checkpoint_path = None
+    agent._metrics_rows = {"episodes.csv": 0, "losses.csv": 0}
     agent.memory_warmup = memory_warmup
     agent.update_main_freq = update_freq
     agent.update_target_freq = agent.average_loss_freq = agent.log_freq = 10_000

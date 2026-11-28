@@ -1,4 +1,5 @@
-"""Checkpoint compatibility tests without ALE environments."""
+"""Checkpoint round-trip tests without ALE environments."""
+import csv
 import pickle
 from unittest.mock import Mock
 
@@ -15,6 +16,7 @@ from src.utils.replay_memory import VectorizedReplayMemory
 def _agent(num_envs, optimizer="adam"):
     agent = SpaceInvaderAgent.__new__(SpaceInvaderAgent)
     agent.num_envs = num_envs
+    agent.checkpoint_path = None
     agent.MainModel = CNNModelPY(n_actions=6, device=torch.device("cpu"), optimizer=optimizer)
     agent.TargetModel = CNNModelPY(n_actions=6, device=torch.device("cpu"))
     # Equal sub-buffer capacities reproduce the partial-load bug rather than a shape error.
@@ -25,6 +27,7 @@ def _agent(num_envs, optimizer="adam"):
     agent.rewards = []
     agent.cumulative_wall_clock_seconds = 0.0
     agent.completed_transitions = 0
+    agent._metrics_rows = {"episodes.csv": 0, "losses.csv": 0}
     agent._replay_restored_unmarked = False
     return agent
 
@@ -152,6 +155,39 @@ def test_branch_checkpoint_keeps_loaded_replay_without_source_dependency(tmp_pat
         assert restored.count == saved.count
 
 
+def test_branch_restores_committed_metrics_under_new_checkpoint(tmp_path):
+    source = tmp_path / "source"
+    branch = tmp_path / "branch"
+    source_metrics = source / "metrics"
+    source_metrics.mkdir(parents=True)
+    for name, header in (
+        ("episodes.csv", ["transition_num", "episode_num", "episode_reward", "epsilon", "wall_clock_elapsed_seconds"]),
+        ("losses.csv", ["transition_num", "avg_loss"]),
+    ):
+        with (source_metrics / name).open("w", newline="") as file:
+            writer = csv.writer(file)
+            writer.writerow(header)
+            writer.writerow([5] * len(header))
+    agent = _agent(1)
+    agent.checkpoint_path = source
+    agent._metrics_rows = {"episodes.csv": 1, "losses.csv": 1}
+    agent.save(str(source))
+    with (source_metrics / "episodes.csv").open("a", newline="") as file:
+        csv.writer(file).writerow([10] * 5)
+    before = {name: (source_metrics / name).read_bytes() for name in ("episodes.csv", "losses.csv")}
+
+    resumed = _agent(1)
+    resumed.checkpoint_path = branch
+    resumed.load(str(source))
+    resumed.save(str(branch))
+
+    assert (branch / "metrics" / "episodes.csv").read_text().splitlines() == [
+        "transition_num,episode_num,episode_reward,epsilon,wall_clock_elapsed_seconds", "5,5,5,5,5",
+    ]
+    assert {name: (source_metrics / name).read_bytes() for name in before} == before
+    assert _published(branch)[1]["metric_rows"] == {"episodes.csv": 1, "losses.csv": 1}
+
+
 def test_interrupted_agent_save_loads_previous_model_and_history(tmp_path):
     agent = _agent(2)
     _record_training(agent)
@@ -275,8 +311,6 @@ def _training_agent(num_envs, memory_warmup, average_loss_freq):
     agent.ExploreVsExploit = Mock(return_value=np.zeros(num_envs, dtype=int))
     agent.ExploreVsExploit.get_epsilon.return_value = 0.5
     agent.update_step = Mock(return_value=torch.tensor(0.5))
-    agent.metrics_dir = None
-    agent.checkpoint_path = None
     agent.checkpoint_freq = 5
     agent.replay_checkpoint_freq = 10
     agent.memory_warmup = memory_warmup
@@ -288,6 +322,49 @@ def _training_agent(num_envs, memory_warmup, average_loss_freq):
     return agent
 
 
+def test_episode_finishing_on_checkpoint_step_is_committed_with_its_csv_row(tmp_path):
+    agent = _training_agent(1, memory_warmup=0, average_loss_freq=1)
+    agent.max_train_transitions = 1
+    agent.log_freq = 1
+    agent._logged_reward_idx = agent._logged_loss_idx = 0
+    agent.checkpoint_freq = agent.replay_checkpoint_freq = 1
+    agent.checkpoint_path = str(tmp_path / "checkpoint")
+    info = {"lives": np.array([0])}
+    agent.Preprocessor.step_with_skip_vec.return_value = (
+        None, np.array([7.0]), np.array([True]), np.array([False]), info,
+    )
+
+    agent.train()
+
+    manifest = _published(agent.checkpoint_path)[1]
+    assert manifest["metric_rows"] == {"episodes.csv": 1, "losses.csv": 1}
+    with (tmp_path / "checkpoint" / "metrics" / "episodes.csv").open(newline="") as file:
+        rows = list(csv.DictReader(file))
+    assert rows[0]["transition_num"] == "1"
+    assert rows[0]["episode_reward"] == "7.0"
+    resumed = _training_agent(1, memory_warmup=0, average_loss_freq=1)
+    resumed.checkpoint_path = agent.checkpoint_path
+    resumed.load(agent.checkpoint_path)
+    assert resumed.rewards == [7.0]
+
+
+def test_resume_reconciles_metrics_ahead_of_checkpoint(tmp_path):
+    agent = _training_agent(1, memory_warmup=100, average_loss_freq=100)
+    agent.max_train_transitions = 1
+    agent.checkpoint_path = str(tmp_path / "checkpoint")
+    agent.checkpoint_freq = agent.replay_checkpoint_freq = 1
+    agent.train()
+    loss_csv = tmp_path / "checkpoint" / "metrics" / "losses.csv"
+    with loss_csv.open("a", newline="") as file:
+        csv.writer(file).writerow([2, 0.5])
+
+    resumed = _training_agent(1, memory_warmup=100, average_loss_freq=100)
+    resumed.checkpoint_path = agent.checkpoint_path
+    resumed.load(agent.checkpoint_path)
+
+    assert loss_csv.read_text().splitlines() == ["transition_num,avg_loss"]
+
+
 @pytest.mark.parametrize("num_envs", [1, 3])
 @pytest.mark.parametrize("memory_warmup, average_loss_freq", [
     (100, 100), (0, 100), (0, 7),
@@ -297,7 +374,6 @@ def test_exact_progress_through_periodic_save_repeat_and_resume(
 ):
     agent = _training_agent(num_envs, memory_warmup, average_loss_freq)
     agent.checkpoint_path = str(tmp_path / "periodic")
-    agent.metrics_dir = str(tmp_path / "metrics")
 
     agent.train()
 
@@ -333,8 +409,8 @@ def test_exact_progress_through_periodic_save_repeat_and_resume(
     else:
         assert agent.transition_nums[-1] < agent.completed_transitions
 
-    agent.save(str(tmp_path / "final"))
-    resumed.load(str(tmp_path / "final"))
+    agent.save(agent.checkpoint_path)
+    resumed.load(agent.checkpoint_path)
     assert resumed.completed_transitions == 2 * collected
     assert resumed.losses == agent.losses
     assert resumed.transition_nums == agent.transition_nums

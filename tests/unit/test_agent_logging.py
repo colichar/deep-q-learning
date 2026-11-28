@@ -43,7 +43,8 @@ def _agent(num_envs, max_train_transitions, average_loss_freq, log_freq, update_
     agent.max_train_transitions = max_train_transitions
     agent.completed_transitions = 0
     agent.checkpoint_path = None
-    agent.metrics_dir = None
+    agent.checkpoint_freq = max_train_transitions + num_envs
+    agent._metrics_rows = {"episodes.csv": 0, "losses.csv": 0}
     agent.rewards = []
     agent.losses = []
     agent.transition_nums = []
@@ -57,13 +58,13 @@ def _agent(num_envs, max_train_transitions, average_loss_freq, log_freq, update_
 
 def test_logging_does_not_wait_for_loss_schedule_intersection(tmp_path, capsys):
     agent = _agent(1, 2_000, average_loss_freq=400, log_freq=1_000)
-    agent.metrics_dir = str(tmp_path)
+    agent.checkpoint_path = tmp_path
 
     agent.train()
 
     assert agent.transition_nums == [400, 800, 1_200, 1_600, 2_000]
     assert agent.averaged_losses == pytest.approx([0.5] * 5)
-    assert (tmp_path / "losses.csv").read_text().splitlines() == [
+    assert (tmp_path / "metrics" / "losses.csv").read_text().splitlines() == [
         "transition_num,avg_loss", "1000,0.5", "2000,0.5",
     ]
     output = capsys.readouterr().out
@@ -73,13 +74,13 @@ def test_logging_does_not_wait_for_loss_schedule_intersection(tmp_path, capsys):
 
 def test_vector_threshold_crossings_and_no_new_average(tmp_path, capsys):
     agent = _agent(3, 15, average_loss_freq=4, log_freq=5)
-    agent.metrics_dir = str(tmp_path)
+    agent.checkpoint_path = tmp_path
 
     agent.train()
 
     assert agent.completed_transitions == 15
     assert agent.transition_nums == [6, 9, 12]
-    assert (tmp_path / "losses.csv").read_text().splitlines() == [
+    assert (tmp_path / "metrics" / "losses.csv").read_text().splitlines() == [
         "transition_num,avg_loss", "6,0.5", "12,0.5",
     ]
     output = capsys.readouterr().out
@@ -90,12 +91,12 @@ def test_vector_threshold_crossings_and_no_new_average(tmp_path, capsys):
 
 def test_log_without_optimizer_updates_has_no_nan_or_loss_row(tmp_path, capsys):
     agent = _agent(1, 6, average_loss_freq=2, log_freq=3, update_main_freq=100)
-    agent.metrics_dir = str(tmp_path)
+    agent.checkpoint_path = tmp_path
 
     agent.train()
 
     assert agent.transition_nums == agent.averaged_losses == agent.losses == []
-    assert (tmp_path / "losses.csv").read_text().splitlines() == ["transition_num,avg_loss"]
+    assert (tmp_path / "metrics" / "losses.csv").read_text().splitlines() == ["transition_num,avg_loss"]
     output = capsys.readouterr().out
     assert output.count("Loss: n/a (no new loss average)") == 2
     assert "nan" not in output.lower()

@@ -78,14 +78,18 @@ to see this same list from the CLI.
 | `--num-envs` | `1` | Number of parallel ALE sub-envs to train against. `1` uses a `SyncVectorEnv` (single-env behavior); `>1` uses a subprocess-based `AsyncVectorEnv`. `--memory-size` is split evenly across sub-envs, not multiplied by N. Must match the checkpoint's saved `num_envs` when resuming. |
 | `--resume-from` | `None` | Path to a checkpoint directory with a published `current.json` generation. Old checkpoint layouts are not supported. |
 | `--save-path` | `--resume-from` when resuming; otherwise `scripts/output` | Checkpoint destination. Fresh runs require a new or empty directory; an explicit, distinct destination on resume must also be empty. A branch first saves a copy of its loaded state (including replay) so its checkpoints are independent of the source. `current.json` selects a generation under `generations/`, which references a snapshot under `replay_snapshots/` or explicitly has no replay. |
-| `--metrics-dir` | `<save-path>/metrics` | Directory to write `episodes.csv`/`losses.csv` incrementally during training. Both CSVs use a `transition_num` column. A branch cannot write metrics inside its source checkpoint directory. |
 | `--checkpoint-freq` | `25000` | Save a checkpoint to `--save-path` every N collected transitions. |
 | `--replay-checkpoint-freq` | `None` (defaults to `--checkpoint-freq`) | Save the replay memory buffer (the expensive part of a checkpoint) every N collected transitions, independently of `--checkpoint-freq`. Must be a multiple of `--checkpoint-freq`. Set higher than `--checkpoint-freq` to checkpoint model/history often while writing the multi-GB replay buffer less often. |
 
 To continue a run, use `--resume-from scripts/output`; saves go back to that directory unless
 you pass a different `--save-path` to branch into an empty directory. A branch also writes its
 own replay snapshot before training begins, which requires disk space alongside the source.
-CSV histories are not yet reconciled with checkpoint progress after an interrupted run.
+Training writes `episodes.csv` and `losses.csv` under `<save-path>/metrics/`. Each published
+checkpoint records how many rows of each CSV belong to it. On resume,
+rows written after that checkpoint are trimmed via atomic file replacement; a branch copies
+only committed rows and leaves the source CSVs untouched. If a CSV has fewer rows than the
+checkpoint records, resume fails rather than silently inventing missing metrics. When moving
+a checkpoint, keep its `metrics/` directory with it.
 
 ### Double DQN
 

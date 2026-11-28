@@ -2,8 +2,8 @@
 Optional add-on: tails a training run's losses.csv/episodes.csv and mirrors them into
 TensorBoard scalars, so you get live-updating graphs instead of reading log lines/CSVs.
 
-Fully decoupled from train.py/agent.py — it only reads the CSVs that --metrics-dir already
-writes, so it can be pointed at a run that's already in progress (or already finished) with
+Fully decoupled from train.py/agent.py — it only reads the CSVs under the checkpoint's metrics/
+directory, so it can be pointed at a run that's already in progress (or already finished) with
 no changes to the training code, and dropping this file removes the feature entirely.
 
 Usage:
@@ -22,7 +22,7 @@ def parse_args():
     parser = argparse.ArgumentParser(description="Mirror a training run's CSV metrics into TensorBoard.")
 
     parser.add_argument("--metrics-dir", type=str, required=True,
-                         help="The --metrics-dir a train.py run is writing losses.csv/episodes.csv to.")
+                         help="The training checkpoint's metrics/ directory containing losses.csv and episodes.csv.")
     parser.add_argument("--logdir", type=str, default=None,
                          help="TensorBoard log directory. Defaults to a 'tensorboard' folder next to --metrics-dir.")
     parser.add_argument("--poll-interval", type=float, default=5.0,

@@ -111,6 +111,10 @@ Key design points worth knowing before touching this code:
   replay save. `load(path)` resolves one published generation; cleanup retains its referenced snapshot. This
   supports process-interruption recovery and resume across sessions; `load_train_history` restores
   `completed_transitions` so training continues from the saved count.
+- Checkpoint manifests record committed row counts for `metrics/episodes.csv` and `metrics/losses.csv` under
+  the checkpoint root. On load, metrics ahead of the checkpoint are trimmed in place or copied into a branch's metrics
+  directory; source CSVs are never changed by a branch. Completed episodes are recorded before periodic
+  checkpoint publication so history and CSV counts describe the same step.
 - Uses `gymnasium` + `ale-py` 0.12.x (`import gymnasium as gym` + `gym.register_envs(ale_py)`), not the legacy
   `gym` package (`gym==0.26.2`/`ale-py==0.8.1` has no Python 3.12 wheels).
 

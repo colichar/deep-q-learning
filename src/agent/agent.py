@@ -1,6 +1,7 @@
 from src.utils.preprocessor import Preprocessor
 from src.utils.replay_memory import VectorizedReplayMemory
 from src.utils.checkpoint_store import CheckpointStore
+from src.utils.metrics_history import METRICS_HEADERS, reconcile_metrics
 from src.models.cnn import CNNModelPY
 from src.utils.space_invaders import NoopResetEnv, make_space_invaders_env, make_space_invaders_training_env
 
@@ -17,6 +18,7 @@ import glob
 import os
 import pickle
 import time
+from pathlib import Path
 
 class ExplorationVsExploitation:
     """
@@ -100,7 +102,6 @@ class SpaceInvaderAgent:
             log_freq=10_000,
             average_loss_freq=400,  # 20
             discount=0.99,
-            metrics_dir=None,
             checkpoint_freq=25_000,
             checkpoint_path=None,
             replay_checkpoint_freq=None,
@@ -127,7 +128,7 @@ class SpaceInvaderAgent:
         self.log_freq = log_freq
         self.discount = discount
         self.double_dqn = double_dqn
-        self.metrics_dir = metrics_dir
+        self._metrics_rows = {name: 0 for name in METRICS_HEADERS}
         self.checkpoint_freq = checkpoint_freq
         self.replay_checkpoint_freq = replay_checkpoint_freq if replay_checkpoint_freq is not None else checkpoint_freq
 
@@ -229,18 +230,16 @@ class SpaceInvaderAgent:
     def train(self):
         episode_csv_path = None
         loss_csv_path = None
-        if self.metrics_dir:
-            os.makedirs(self.metrics_dir, exist_ok=True)
-            episode_csv_path = os.path.join(self.metrics_dir, "episodes.csv")
-            loss_csv_path = os.path.join(self.metrics_dir, "losses.csv")
+        if self.checkpoint_path:
+            metrics_dir = Path(self.checkpoint_path) / "metrics"
+            metrics_dir.mkdir(parents=True, exist_ok=True)
+            episode_csv_path = metrics_dir / "episodes.csv"
+            loss_csv_path = metrics_dir / "losses.csv"
             if self.completed_transitions == 0:
                 self._guard_against_unrelated_run(episode_csv_path)
                 self._guard_against_unrelated_run(loss_csv_path)
-            self._init_metrics_csv(
-                episode_csv_path,
-                ["transition_num", "episode_num", "episode_reward", "epsilon", "wall_clock_elapsed_seconds"]
-            )
-            self._init_metrics_csv(loss_csv_path, ["transition_num", "avg_loss"])
+            self._init_metrics_csv(episode_csv_path, METRICS_HEADERS["episodes.csv"])
+            self._init_metrics_csv(loss_csv_path, METRICS_HEADERS["losses.csv"])
 
         session_start = time.time()
         episode_num = len(self.rewards)
@@ -330,20 +329,6 @@ class SpaceInvaderAgent:
                     if loss_csv_path and has_new_average:
                         self._append_csv_row(loss_csv_path, [self.completed_transitions, self.averaged_losses[-1]])
 
-                if self.checkpoint_path and self._freq_due(transition_num, self.num_envs, self.checkpoint_freq):
-                    print(f"Checkpointing at transition {self.completed_transitions}...")
-                    write_replay = self._freq_due(transition_num, self.num_envs, self.replay_checkpoint_freq)
-                    # Fold elapsed time in before saving, and reset session_start, so a crash
-                    # right after this checkpoint doesn't lose this segment's wall-clock time
-                    # from cumulative_wall_clock_seconds on the next resume.
-                    now = time.time()
-                    self.cumulative_wall_clock_seconds += now - session_start
-                    session_start = now
-                    self.save(self.checkpoint_path, write_replay_memory=write_replay)
-
-                curr_states = new_states
-                transition_num += self.num_envs
-
                 # Complete games independently of the remaining lives reported by ALE.
                 finished_envs = np.flatnonzero(done)
                 if len(finished_envs) > 0:
@@ -359,6 +344,19 @@ class SpaceInvaderAgent:
                         self.rewards.append(episode_rewards[env_idx])
                         episode_rewards[env_idx] = 0
 
+                if self.checkpoint_path and self._freq_due(transition_num, self.num_envs, self.checkpoint_freq):
+                    print(f"Checkpointing at transition {self.completed_transitions}...")
+                    write_replay = self._freq_due(transition_num, self.num_envs, self.replay_checkpoint_freq)
+                    # Fold elapsed time in before saving, and reset session_start, so a crash
+                    # right after this checkpoint doesn't lose this segment's wall-clock time
+                    # from cumulative_wall_clock_seconds on the next resume.
+                    now = time.time()
+                    self.cumulative_wall_clock_seconds += now - session_start
+                    session_start = now
+                    self.save(self.checkpoint_path, write_replay_memory=write_replay)
+
+                curr_states = new_states
+                transition_num += self.num_envs
                 reset_pending = done
 
         self.cumulative_wall_clock_seconds += time.time() - session_start
@@ -383,7 +381,7 @@ class SpaceInvaderAgent:
             raise FileExistsError(
                 f"'{path}' already has rows from a previous run, but this run wasn't resumed "
                 "(no --resume-from). Pass --resume-from to continue that run, or point "
-                "--metrics-dir elsewhere to start a fresh one."
+                "--save-path elsewhere to start a fresh one."
             )
 
     @staticmethod
@@ -392,10 +390,10 @@ class SpaceInvaderAgent:
             with open(path, "w", newline="") as file:
                 csv.writer(file).writerow(header)
 
-    @staticmethod
-    def _append_csv_row(path, row):
+    def _append_csv_row(self, path, row):
         with open(path, "a", newline="") as file:
             csv.writer(file).writerow(row)
+        self._metrics_rows[os.path.basename(path)] += 1
 
     def evaluate(self, eval_episodes):
         self.eval_rewards = []
@@ -494,9 +492,15 @@ class SpaceInvaderAgent:
             self.save_model(str(generation / "model"))
             self.save_train_history(str(generation / "history"))
 
+        if self.checkpoint_path and Path(path).resolve() != Path(self.checkpoint_path).resolve():
+            raise ValueError("Save to the configured checkpoint_path so the checkpoint includes its metrics.")
+
         store = CheckpointStore(path)
         store.publish(
-            {"num_envs": self.num_envs},
+            {
+                "num_envs": self.num_envs,
+                "metric_rows": self._metrics_rows.copy(),
+            },
             write_components,
             (lambda replay: self.save_replay_memory(str(replay))) if write_replay_memory else None,
         )
@@ -564,6 +568,9 @@ class SpaceInvaderAgent:
         print('Loading model weights from disk...')
         self.load_model(str(generation / 'model'))
         print('Model weights loaded.')
+        if self.checkpoint_path:
+            reconcile_metrics(Path(path) / "metrics", Path(self.checkpoint_path) / "metrics", manifest["metric_rows"])
+            self._metrics_rows = manifest["metric_rows"].copy()
 
     def load_replay_memory(self, path):
         self.ReplayMemory.load_replay_memory(path)
