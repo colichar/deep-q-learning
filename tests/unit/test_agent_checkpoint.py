@@ -11,11 +11,13 @@ from src.agent.agent import SpaceInvaderAgent
 from src.models.cnn import CNNModelPY
 from src.utils.checkpoint_store import CheckpointStore
 from src.utils.replay_memory import VectorizedReplayMemory
+from src.utils.training_config import TrainingConfig
 
 
 def _agent(num_envs, optimizer="adam"):
     agent = SpaceInvaderAgent.__new__(SpaceInvaderAgent)
     agent.num_envs = num_envs
+    agent.config = TrainingConfig(num_envs=num_envs, optimizer=optimizer, memory_size=16 * num_envs, batch_size=4)
     agent.checkpoint_path = None
     agent.MainModel = CNNModelPY(n_actions=6, device=torch.device("cpu"), optimizer=optimizer)
     agent.TargetModel = CNNModelPY(n_actions=6, device=torch.device("cpu"))

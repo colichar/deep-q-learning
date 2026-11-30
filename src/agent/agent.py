@@ -1,6 +1,7 @@
 from src.utils.preprocessor import Preprocessor
 from src.utils.replay_memory import VectorizedReplayMemory
 from src.utils.checkpoint_store import CheckpointStore
+from src.utils.training_config import TrainingConfig
 from src.utils.metrics_history import METRICS_HEADERS, reconcile_metrics
 from src.models.cnn import CNNModelPY
 from src.utils.space_invaders import make_space_invaders_training_env
@@ -12,6 +13,7 @@ import numpy as np
 from numpy import mean, random, array, zeros as np_zeros, sign
 import matplotlib.pyplot as plt
 import csv
+from dataclasses import asdict
 import glob
 import os
 import pickle
@@ -101,7 +103,26 @@ class SpaceInvaderAgent:
             optimizer="adam",
             num_envs=1,
             double_dqn=False,
+            run_name=None,
     ):
+        self.config = TrainingConfig(
+            learning_rate=learning_rate,
+            memory_size=memory_size,
+            memory_warmup=memory_warmup,
+            batch_size=batch_size,
+            max_train_transitions=max_train_transitions,
+            update_main_freq=update_main_freq,
+            update_target_freq=update_target_freq,
+            log_freq=log_freq,
+            average_loss_freq=average_loss_freq,
+            discount=discount,
+            checkpoint_freq=checkpoint_freq,
+            replay_checkpoint_freq=replay_checkpoint_freq,
+            optimizer=optimizer,
+            num_envs=num_envs,
+            double_dqn=double_dqn,
+            run_name=run_name,
+        )
         self.num_envs = num_envs
         self.vec_env = self._make_vec_env(num_envs)
         n_actions = self.vec_env.single_action_space.n
@@ -120,14 +141,7 @@ class SpaceInvaderAgent:
         self.double_dqn = double_dqn
         self._metrics_rows = {name: 0 for name in METRICS_HEADERS}
         self.checkpoint_freq = checkpoint_freq
-        self.replay_checkpoint_freq = replay_checkpoint_freq if replay_checkpoint_freq is not None else checkpoint_freq
-
-        if self.replay_checkpoint_freq % checkpoint_freq != 0:
-            raise ValueError(
-                f"replay_checkpoint_freq ({self.replay_checkpoint_freq}) must be a multiple of "
-                f"checkpoint_freq ({checkpoint_freq}), since the replay-memory write is only "
-                "checked when a model/history checkpoint fires."
-            )
+        self.replay_checkpoint_freq = self.config.replay_checkpoint_freq
         self.checkpoint_path = checkpoint_path
 
         self.device = torch_device("cuda" if is_available() else "cpu")
@@ -415,6 +429,7 @@ class SpaceInvaderAgent:
             {
                 "num_envs": self.num_envs,
                 "metric_rows": self._metrics_rows.copy(),
+                "training_config": asdict(self.config),
             },
             write_components,
             (lambda replay: self.save_replay_memory(str(replay))) if write_replay_memory else None,
@@ -466,6 +481,7 @@ class SpaceInvaderAgent:
                 "using a new --save-path."
             )
 
+        self.config.check_resume(manifest['training_config'])
         print('Loading training history from disk...')
         self.load_train_history(str(generation / 'history'))
         print('Training history loaded.')
