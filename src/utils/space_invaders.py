@@ -21,7 +21,7 @@ class NoopResetEnv(gym.Wrapper):
 
     def reset(self, *, seed=None, options=None):
         obs, info = self.env.reset(seed=seed, options=options)
-        n_groups = self.np_random.integers(4, 31)
+        n_groups = self.env.np_random.integers(4, 31)
         for _ in range(n_groups):
             obs, _, terminated, truncated, info = self.env.step(self.noop_action)
             if terminated or truncated:

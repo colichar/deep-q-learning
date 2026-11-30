@@ -82,6 +82,8 @@ def main():
     destination, branched = resolve_run_paths(source, save_path, config.run_name)
 
     print(f'Checkpoint directory: {destination}')
+    print(f"Seed: {config.seed if config.seed is not None else 'unset'} | "
+          f"Deterministic PyTorch: {'on' if config.deterministic else 'off'} | Environments: {config.num_envs}")
     agent = SpaceInvaderAgent(**asdict(config), checkpoint_path=str(destination))
     try:
         print(f'Using device: {agent.device}')
