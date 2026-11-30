@@ -17,6 +17,8 @@ checkpoint
 *.prof
 .pytest_cache
 scripts/output*
+/results/outputs/*
+!/results/outputs/.gitkeep
 huggingface/
 
 .env

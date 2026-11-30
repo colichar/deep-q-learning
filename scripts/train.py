@@ -1,132 +1,100 @@
-"""
-CLI entry point for kicking off a SpaceInvaderAgent training run.
-
-Usage:
-    uv run python scripts/train.py --max-train-transitions 70000
-    uv run python scripts/train.py --resume-from scripts/output
-    uv run python scripts/train.py --resume-from scripts/output --save-path scripts/branch
-"""
+"""Train a Space Invaders agent from JSON settings and optional CLI overrides."""
 import argparse
-import os
+import json
 import sys
+from dataclasses import asdict, fields
 from pathlib import Path
+from uuid import uuid4
 
-# Make the repo root (the parent of this script's directory) importable as the
-# root for `src...` regardless of the caller's cwd.
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(PROJECT_ROOT))
 
-from src.agent.agent import SpaceInvaderAgent  # noqa: E402
+from src.agent.agent import SpaceInvaderAgent
+from src.utils.checkpoint_store import CheckpointStore
+from src.utils.training_config import TrainingConfig
+
+RESULTS = PROJECT_ROOT / 'results'
 
 
 def parse_args():
-    parser = argparse.ArgumentParser(description="Train a SpaceInvaderAgent on ALE/SpaceInvaders-v5.")
-
-    parser.add_argument("--learning-rate", type=float, default=0.00025,
-                         help="Learning rate for the main model's optimizer.")
-    parser.add_argument("--double-dqn", action="store_true",
-                         help="Use Double DQN: select next actions with the main network and evaluate "
-                              "them with the target network. Pass again when resuming Double DQN training.")
-    parser.add_argument("--optimizer", type=str, default="rmsprop", choices=["adam", "rmsprop"],
-                         help="Optimizer for the main model. 'rmsprop' uses the DeepMind Nature paper's "
-                              "centered RMSProp (gradient momentum / squared gradient momentum 0.95, min "
-                              "squared gradient 0.01), not PyTorch's RMSprop defaults. Note: "
-                              "--resume-from requires the same optimizer as the checkpoint being loaded, "
-                              "since optimizer state (e.g. Adam's moment estimates) isn't portable "
-                              "between optimizer types.")
-    parser.add_argument("--memory-size", type=int, default=10 ** 6,
-                         help="Number of frames the replay memory ring buffer holds.")
-    parser.add_argument("--memory-warmup", type=int, default=50_000,
-                         help="Number of replay frames to collect before training/logging starts.")
-    parser.add_argument("--batch-size", type=int, default=32,
-                         help="Number of transitions sampled from replay memory per update step.")
-    parser.add_argument("--max-train-transitions", type=int, default=60_000,
-                         help="Number of collected transitions to train for in this session. "
-                              "Vector ticks collect one transition per environment.")
-    parser.add_argument("--update-main-freq", type=int, default=4,
-                         help="Train the main model once per N collected transitions after warmup.")
-    parser.add_argument("--update-target-freq", type=int, default=10_000,
-                         help="Sync the target model every N collected transitions.")
-    parser.add_argument("--log-freq", type=int, default=10_000,
-                         help="Print a training progress line every N collected transitions.")
-    parser.add_argument("--average-loss-freq", type=int, default=400,
-                         help="Average and record losses every N collected transitions.")
-    parser.add_argument("--discount", type=float, default=0.99,
-                         help="Discount factor (gamma) used in the Q-learning target.")
-    parser.add_argument("--num-envs", type=int, default=1,
-                         help="Number of parallel ALE sub-envs to train against. 1 uses a "
-                              "SyncVectorEnv (single-env behavior); >1 uses a subprocess-based "
-                              "AsyncVectorEnv. --memory-size is split evenly across sub-envs, "
-                              "not multiplied by N.")
-
-    parser.add_argument("--resume-from", type=str, default=None,
-                         help="Path to a checkpoint directory to resume training from.")
-    parser.add_argument("--save-path", type=str, default=None,
-                         help="Checkpoint destination. Defaults to --resume-from when resuming, "
-                              "otherwise scripts/output. A fresh or distinct destination must be empty.")
-    parser.add_argument("--checkpoint-freq", type=int, default=25_000,
-                         help="Save a checkpoint to --save-path every N collected transitions.")
-    parser.add_argument("--replay-checkpoint-freq", type=int, default=None,
-                         help="Save the replay memory buffer (the expensive part of a checkpoint) "
-                              "every N collected transitions, independently of --checkpoint-freq. Defaults to "
-                              "--checkpoint-freq. Must be a multiple of --checkpoint-freq, since "
-                              "it's only checked when a checkpoint fires. Set higher than "
-                              "--checkpoint-freq to checkpoint model/history often while writing "
-                              "the multi-GB replay buffer less often; a resumed run will then load "
-                              "a replay memory snapshot slightly behind the resumed transition count, "
-                              "which is harmless.")
-
+    parser = argparse.ArgumentParser(description=__doc__, argument_default=argparse.SUPPRESS)
+    parser.add_argument('--config', type=Path, help='JSON path, or a filename under results/inputs/.')
+    parser.add_argument('--save-path', type=Path, help='Explicit checkpoint destination.')
+    parser.add_argument('--resume-from', type=Path, help='Continue from a published checkpoint here.')
+    parser.add_argument('--run-name', help='Fresh run directory name under results/outputs/.')
+    parser.add_argument('--optimizer', choices=['adam', 'rmsprop'])
+    parser.add_argument('--double-dqn', action=argparse.BooleanOptionalAction, help='Enable or disable Double DQN.')
+    parser.add_argument('--learning-rate', type=float)
+    parser.add_argument('--discount', type=float)
+    parser.add_argument('--memory-size', type=int, help='Total replay capacity across all environments.')
+    parser.add_argument('--memory-warmup', type=int)
+    parser.add_argument('--batch-size', type=int)
+    parser.add_argument('--num-envs', type=int)
+    parser.add_argument('--max-train-transitions', type=int, help='Additional transitions for this session.')
+    parser.add_argument('--update-main-freq', type=int)
+    parser.add_argument('--update-target-freq', type=int)
+    parser.add_argument('--log-freq', type=int)
+    parser.add_argument('--average-loss-freq', type=int)
+    parser.add_argument('--checkpoint-freq', type=int)
+    parser.add_argument('--replay-checkpoint-freq', type=int, help='Defaults to the checkpoint interval.')
     return parser.parse_args()
 
 
-def resolve_run_paths(args):
-    source = Path(args.resume_from).resolve() if args.resume_from else None
-    destination = Path(args.save_path or args.resume_from or "scripts/output").resolve()
-    branched = source is not None and destination != source
+def resolve_config(config_path, source, overrides):
+    saved = CheckpointStore(source).current()[1]['training_config'] if source else {}
+    settings = {}
+    if config_path is not None:
+        if not config_path.is_absolute() and config_path.parent == Path('.'):
+            config_path = RESULTS / 'inputs' / config_path
+        with config_path.open() as file:
+            settings = json.load(file)
+        if not isinstance(settings, dict):
+            raise ValueError(f'{config_path}: expected a JSON object')
+        unknown = settings.keys() - {field.name for field in fields(TrainingConfig)}
+        if unknown:
+            raise ValueError(f'{config_path}: unknown training settings: {", ".join(sorted(unknown))}')
+    config = TrainingConfig(**(saved | settings | overrides))
+    if source:
+        config.check_resume(saved)
+    return config
 
+
+def resolve_run_paths(source, save_path, run_name):
+    source = source.resolve() if source else None
+    destination = (save_path or source or RESULTS / 'outputs' / (run_name or f'checkpoint_{uuid4()}')).resolve()
+    branched = source is not None and destination != source
     if branched and destination.is_relative_to(source):
         raise ValueError(f"Branch destination '{destination}' cannot be inside source checkpoint '{source}'.")
     if source is None or branched:
         if destination.exists() and (not destination.is_dir() or any(destination.iterdir())):
             raise ValueError(f"Checkpoint destination '{destination}' must be empty for a fresh or branched run.")
-
     return destination, branched
 
 
 def main():
-    args = parse_args()
-    save_path, branched = resolve_run_paths(args)
+    args = vars(parse_args())
+    source = args.pop('resume_from', None)
+    save_path = args.pop('save_path', None)
+    config = resolve_config(args.pop('config', None), source, args)
+    destination, branched = resolve_run_paths(source, save_path, config.run_name)
 
-    agent = SpaceInvaderAgent(
-        learning_rate=args.learning_rate,
-        memory_size=args.memory_size,
-        memory_warmup=args.memory_warmup,
-        batch_size=args.batch_size,
-        max_train_transitions=args.max_train_transitions,
-        update_main_freq=args.update_main_freq,
-        update_target_freq=args.update_target_freq,
-        log_freq=args.log_freq,
-        average_loss_freq=args.average_loss_freq,
-        discount=args.discount,
-        checkpoint_freq=args.checkpoint_freq,
-        checkpoint_path=str(save_path),
-        replay_checkpoint_freq=args.replay_checkpoint_freq,
-        optimizer=args.optimizer,
-        num_envs=args.num_envs,
-        double_dqn=args.double_dqn,
-    )
-
-    print(f"Using device: {agent.device}")
-    print(f"Using algorithm: {'Double DQN' if args.double_dqn else 'DQN'}")
-
-    if args.resume_from:
-        agent.load(args.resume_from)
-        if branched:
-            agent.save(str(save_path))
-
-    agent.train()
-    agent.save(str(save_path))
-    agent.close()
+    print(f'Checkpoint directory: {destination}')
+    agent = SpaceInvaderAgent(**asdict(config), checkpoint_path=str(destination))
+    try:
+        print(f'Using device: {agent.device}')
+        print(f"Using algorithm: {'Double DQN' if config.double_dqn else 'DQN'}")
+        if source:
+            agent.load(str(source))
+            if branched:
+                agent.save(str(destination))
+        agent.train()
+        agent.save(str(destination))
+    finally:
+        agent.close()
 
 
-if __name__ == "__main__":
-    main()
+if __name__ == '__main__':
+    try:
+        main()
+    except (ValueError, FileNotFoundError) as error:
+        sys.exit(str(error))
