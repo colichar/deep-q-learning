@@ -1,0 +1,7 @@
+{
+  "run_name": "example",
+  "double_dqn": true,
+  "memory_size": 2000,
+  "memory_warmup": 200,
+  "max_train_transitions": 600
+}

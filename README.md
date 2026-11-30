@@ -52,10 +52,14 @@ The trained model is downloaded automatically from Hugging Face on first launch 
 `scripts/train.py` is the entry point for starting a training run:
 
 ```
-uv run python scripts/train.py
+uv run python scripts/train.py --config example.json
 ```
 
-The defaults already match the [DeepMinds (2015)](https://www.nature.com/articles/nature14236/) paper's hyperparameters. Run
+This loads `results/inputs/example.json` and writes checkpoints to `results/outputs/example/`.
+Place experiment JSON files in `results/inputs/` or pass a path to `--config`. Use the training
+flag names below with underscores instead of hyphens as JSON keys. Omitted settings use the CLI
+defaults; explicit flags override the JSON. `--config`, `--resume-from`, and `--save-path` are CLI-only.
+With no config or overrides, training uses the [DeepMind (2015)](https://www.nature.com/articles/nature14236/) defaults. Run
 ```
 uv run python scripts/train.py --help
 ```
@@ -63,8 +67,9 @@ to see this same list from the CLI.
 
 | Flag | Default | Description |
 | --- | --- | --- |
+| `--run-name` | `None` | Optional directory name for a fresh run under `results/outputs/`. |
 | `--learning-rate` | `0.00025` | Learning rate for the main model's optimizer. |
-| `--double-dqn` | `False` | Enable Double DQN. Pass again when resuming Double DQN training. |
+| `--double-dqn` | `False` | Enable Double DQN. Use `--no-double-dqn` to override a JSON `true` for a fresh run. |
 | `--optimizer` | `rmsprop` | `adam` or `rmsprop`. `rmsprop` uses the paper's *centered* RMSProp (`alpha=0.95`, `eps=0.01`, `centered=True`). Must match the checkpoint's optimizer when using `--resume-from` — Adam's and RMSProp's saved optimizer state aren't interchangeable. |
 | `--memory-size` | `1000000` | Number of frames the replay memory ring buffer holds. Must match the checkpoint's size when using `--resume-from` — validated against the saved buffer's shape and the load fails otherwise. |
 | `--memory-warmup` | `50000` | Number of replay frames to collect before training/logging starts. |
@@ -77,11 +82,19 @@ to see this same list from the CLI.
 | `--discount` | `0.99` | Discount factor (gamma) used in the Q-learning target. |
 | `--num-envs` | `1` | Number of parallel ALE sub-envs to train against. `1` uses a `SyncVectorEnv` (single-env behavior); `>1` uses a subprocess-based `AsyncVectorEnv`. `--memory-size` is split evenly across sub-envs, not multiplied by N. Must match the checkpoint's saved `num_envs` when resuming. |
 | `--resume-from` | `None` | Path to a checkpoint directory with a published `current.json` generation. Old checkpoint layouts are not supported. |
-| `--save-path` | `--resume-from` when resuming; otherwise `scripts/output` | Checkpoint destination. Fresh runs require a new or empty directory; an explicit, distinct destination on resume must also be empty. A branch first saves a copy of its loaded state (including replay) so its checkpoints are independent of the source. `current.json` selects a generation under `generations/`, which references a snapshot under `replay_snapshots/` or explicitly has no replay. |
+| `--save-path` | `--resume-from` when resuming; otherwise `results/outputs/<run_name>` or `results/outputs/checkpoint_<uuid>` | Checkpoint destination. A fresh or branched run requires a new or empty directory. |
 | `--checkpoint-freq` | `25000` | Save a checkpoint to `--save-path` every N collected transitions. |
 | `--replay-checkpoint-freq` | `None` (defaults to `--checkpoint-freq`) | Save the replay memory buffer (the expensive part of a checkpoint) every N collected transitions, independently of `--checkpoint-freq`. Must be a multiple of `--checkpoint-freq`. Set higher than `--checkpoint-freq` to checkpoint model/history often while writing the multi-GB replay buffer less often. |
 
-To continue a run, use `--resume-from scripts/output`; saves go back to that directory unless
+To continue the example for another 1000 transitions, run:
+
+```sh
+uv run python scripts/train.py --resume-from results/outputs/example --max-train-transitions 1000
+```
+
+Each published generation's `manifest.json` contains the resolved `training_config`. Resume loads these
+settings without the input JSON and rejects changes to training hyperparameters, including the algorithm
+and optimizer. Session budget, logging, and checkpoint intervals may change. Saves go back to the source directory unless
 you pass a different `--save-path` to branch into an empty directory. A branch also writes its
 own replay snapshot before training begins, which requires disk space alongside the source.
 Training writes `episodes.csv` and `losses.csv` under `<save-path>/metrics/`. Each published
@@ -104,14 +117,10 @@ DQN uses the target network's maximum next-state Q-value; Double DQN selects the
 next action with the main network and evaluates it with the target network. This
 adds one main-network forward pass per training update.
 
-The algorithm is selected by the constructor/CLI, not stored in checkpoints. Pass
-`--double-dqn` again with `--resume-from` to continue Double DQN training. Checkpoints
-can be loaded in either mode; switching modes changes subsequent training targets.
-
 ## Evaluate a checkpoint
 
 ```sh
-uv run python scripts/evaluate.py --checkpoint scripts/output --episodes 3
+uv run python scripts/evaluate.py --checkpoint results/outputs/example --episodes 3
 ```
 
 Pass the checkpoint directory containing `current.json`. The evaluator uses the published main
