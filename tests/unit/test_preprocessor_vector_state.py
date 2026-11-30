@@ -41,7 +41,8 @@ def test_initialize_state_vec_matches_single_env_path_at_n1():
     vec_env = SyncVectorEnv([lambda: ImageScriptedEnv(base=10)])
 
     single_state, single_info = preprocessor.initialize_state(single_env)
-    vec_states, vec_info = preprocessor.initialize_state_vec(vec_env)
+    obs, vec_info = vec_env.reset()
+    vec_states = preprocessor.initialize_state_vec(obs)
 
     assert vec_states.shape == (1, 4, 84, 84)
     assert torch.equal(vec_states[0], single_state)
@@ -52,7 +53,8 @@ def test_initialize_state_vec_is_4_copies_of_the_first_post_reset_frame():
     preprocessor = Preprocessor()
     vec_env = SyncVectorEnv([lambda base=b: ImageScriptedEnv(base=base) for b in (10, 50, 90)])
 
-    states, info = preprocessor.initialize_state_vec(vec_env)
+    obs, info = vec_env.reset()
+    states = preprocessor.initialize_state_vec(obs)
 
     assert states.shape == (3, 4, 84, 84)
     assert states.dtype == torch.uint8
@@ -69,7 +71,8 @@ def test_new_state_vec_matches_single_env_path_at_n1():
     vec_env = SyncVectorEnv([lambda: ImageScriptedEnv(base=10)])
 
     single_state, _ = preprocessor.initialize_state(single_env)
-    vec_states, _ = preprocessor.initialize_state_vec(vec_env)
+    obs, _ = vec_env.reset()
+    vec_states = preprocessor.initialize_state_vec(obs)
 
     new_raw_obs = np.full((1, 210, 160, 3), 200, dtype=np.uint8)
     single_new_state, single_new_frame = preprocessor.new_state(new_raw_obs[0], single_state)

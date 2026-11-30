@@ -68,6 +68,8 @@ to see this same list from the CLI.
 | Flag | Default | Description |
 | --- | --- | --- |
 | `--run-name` | `None` | Optional directory name for a fresh run under `results/outputs/`. |
+| `--seed` | `None` | Seed model initialization, exploration, replay sampling and the first reset of each game (worker *i* uses seed + *i*). |
+| `--deterministic` | `False` | With a seed, require deterministic PyTorch operations. May reduce GPU throughput. |
 | `--learning-rate` | `0.00025` | Learning rate for the main model's optimizer. |
 | `--double-dqn` | `False` | Enable Double DQN. Use `--no-double-dqn` to override a JSON `true` for a fresh run. |
 | `--optimizer` | `rmsprop` | `adam` or `rmsprop`. `rmsprop` uses the paper's *centered* RMSProp (`alpha=0.95`, `eps=0.01`, `centered=True`). Must match the checkpoint's optimizer when using `--resume-from` — Adam's and RMSProp's saved optimizer state aren't interchangeable. |
@@ -103,6 +105,14 @@ rows written after that checkpoint are trimmed via atomic file replacement; a br
 only committed rows and leaves the source CSVs untouched. If a CSV has fewer rows than the
 checkpoint records, resume fails rather than silently inventing missing metrics. When moving
 a checkpoint, keep its `metrics/` directory with it.
+
+### Reproducible experiments
+
+Set `"seed": 42` and `"deterministic": true` in the input JSON (or pass `--seed 42 --deterministic`).
+Fresh uninterrupted runs with the same settings are expected to produce identical training results on the
+same hardware and software stack. Checkpoints save the learner's Python, NumPy and PyTorch random states,
+so loading one continues those random sequences. The games start fresh on resume; for comparable research
+runs, restart a failed experiment from its original config.
 
 ### Double DQN
 

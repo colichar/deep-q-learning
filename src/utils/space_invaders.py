@@ -6,7 +6,6 @@ the same Atari settings.
 
 import ale_py
 import gymnasium as gym
-from numpy import random
 from src.utils.preprocessor import FrameSkipStepper
 
 
@@ -20,13 +19,13 @@ class NoopResetEnv(gym.Wrapper):
         super().__init__(env)
         self.noop_action = noop_action
 
-    def reset(self, **kwargs):
-        obs, info = self.env.reset(**kwargs)
-        n_groups = random.randint(4, 31)
+    def reset(self, *, seed=None, options=None):
+        obs, info = self.env.reset(seed=seed, options=options)
+        n_groups = self.np_random.integers(4, 31)
         for _ in range(n_groups):
             obs, _, terminated, truncated, info = self.env.step(self.noop_action)
             if terminated or truncated:
-                obs, info = self.env.reset(**kwargs)
+                obs, info = self.env.reset()
         return obs, info
 
 

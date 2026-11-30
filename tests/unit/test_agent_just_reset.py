@@ -42,10 +42,9 @@ class ScriptedPreprocessor:
     def preprocess_frame(self, observation):
         return torch.full((1, 84, 84), int(observation[0]), dtype=torch.uint8)
 
-    def initialize_state_vec(self, vec_env):
-        obs, info = vec_env.reset()
+    def initialize_state_vec(self, obs):
         frames = torch.stack([self.preprocess_frame(frame) for frame in obs])
-        return frames.repeat(1, 4, 1, 1), info
+        return frames.repeat(1, 4, 1, 1)
 
     def step_with_skip_vec(self, vec_env, actions):
         return vec_env.step(actions)
@@ -82,6 +81,7 @@ class RecordingPolicy:
 def _make_agent(*specs, ticks=2):
     agent = SpaceInvaderAgent.__new__(SpaceInvaderAgent)
     agent.num_envs = len(specs)
+    agent._initial_env_seed = None
     agent.vec_env = SyncVectorEnv([
         lambda base=b, done_at=d, truncate=t, life_loss_at=l:
             ActionRepeatEnv(ScriptedEnv(base, done_at, truncate, life_loss_at))

@@ -1,5 +1,6 @@
 """Only completed games contribute to episode statistics (issue #48)."""
 import csv
+from unittest.mock import Mock
 
 import numpy as np
 import pytest
@@ -15,9 +16,8 @@ class FakePreprocessor:
         self.num_envs = num_envs
         self.ticks = iter(ticks)
 
-    def initialize_state_vec(self, vec_env):
-        state = torch.zeros(self.num_envs, 4, 84, 84, dtype=torch.uint8)
-        return state, {"lives": np.full(self.num_envs, 3)}
+    def initialize_state_vec(self, observations):
+        return torch.zeros(self.num_envs, 4, 84, 84, dtype=torch.uint8)
 
     def step_with_skip_vec(self, vec_env, actions):
         rewards, lives, truncated = next(self.ticks)
@@ -51,7 +51,9 @@ def _make_agent(num_envs, ticks, max_train_transitions, checkpoint_path):
     agent = SpaceInvaderAgent.__new__(SpaceInvaderAgent)
     agent.num_envs = num_envs
     agent.Preprocessor = FakePreprocessor(num_envs, ticks)
-    agent.vec_env = None
+    agent._initial_env_seed = None
+    agent.vec_env = Mock()
+    agent.vec_env.reset.return_value = (None, {"lives": np.full(num_envs, 3)})
     agent.ReplayMemory = FakeReplayMemory()
     agent.ExploreVsExploit = FakeExploreVsExploit(num_envs)
     agent.checkpoint_path = checkpoint_path

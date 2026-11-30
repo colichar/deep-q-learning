@@ -166,19 +166,22 @@ def test_json_named_run_and_cli_precedence(tmp_path, monkeypatch):
     (tmp_path / 'inputs' / 'experiment.json').write_text(json.dumps({
         'double_dqn': True, 'run_name': 'experiment', 'optimizer': 'adam', 'checkpoint_freq': 500,
     }))
-    monkeypatch.setattr(sys, 'argv', ['train.py', '--config', 'experiment.json', '--no-double-dqn'])
+    monkeypatch.setattr(sys, 'argv', ['train.py', '--config', 'experiment.json', '--no-double-dqn',
+                                     '--seed', '0', '--deterministic'])
     agent_class = MagicMock()
     monkeypatch.setattr(train, 'SpaceInvaderAgent', agent_class)
     train.main()
     kwargs = agent_class.call_args.kwargs
     assert kwargs['optimizer'] == 'adam' and kwargs['double_dqn'] is False
+    assert kwargs['seed'] == 0 and kwargs['deterministic'] is True
     assert kwargs['replay_checkpoint_freq'] == 500 and kwargs['discount'] == 0.99
     assert kwargs['checkpoint_path'] == str(tmp_path / 'outputs' / 'experiment')
 
 
 @pytest.mark.parametrize('invalid', [[], {'typo': 1}, {'double_dqn': 'false'}, {'batch_size': True},
                                      {'num_envs': 0}, {'discount': 2}, {'replay_checkpoint_freq': 7},
-                                     {'run_name': '../elsewhere'}])
+                                     {'run_name': '../elsewhere'}, {'seed': True}, {'seed': -1},
+                                     {'seed': 2**32}, {'deterministic': True}])
 def test_invalid_config_fails_before_agent_creation(tmp_path, monkeypatch, invalid):
     path = tmp_path / 'invalid.json'
     path.write_text(json.dumps(invalid))

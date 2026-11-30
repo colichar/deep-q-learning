@@ -21,8 +21,14 @@ class TrainingConfig:
     num_envs: int = 1
     double_dqn: bool = False
     run_name: str | None = None
+    seed: int | None = None
+    deterministic: bool = False
 
     def __post_init__(self):
+        if self.seed is not None and (type(self.seed) is not int or not 0 <= self.seed < 2**32):
+            raise ValueError('seed must be an integer between 0 and 2**32 - 1')
+        if type(self.deterministic) is not bool or (self.deterministic and self.seed is None):
+            raise ValueError('deterministic must be a boolean; deterministic training requires a seed')
         if self.replay_checkpoint_freq is None:
             object.__setattr__(self, 'replay_checkpoint_freq', self.checkpoint_freq)
         for field in fields(self):

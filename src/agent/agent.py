@@ -2,6 +2,7 @@ from src.utils.preprocessor import Preprocessor
 from src.utils.replay_memory import VectorizedReplayMemory
 from src.utils.checkpoint_store import CheckpointStore
 from src.utils.training_config import TrainingConfig
+from src.utils.training_rng import configure_training_rng, restore_training_rng, training_rng_state
 from src.utils.metrics_history import METRICS_HEADERS, reconcile_metrics
 from src.models.cnn import CNNModelPY
 from src.utils.space_invaders import make_space_invaders_training_env
@@ -104,6 +105,8 @@ class SpaceInvaderAgent:
             num_envs=1,
             double_dqn=False,
             run_name=None,
+            seed=None,
+            deterministic=False,
     ):
         self.config = TrainingConfig(
             learning_rate=learning_rate,
@@ -122,7 +125,10 @@ class SpaceInvaderAgent:
             num_envs=num_envs,
             double_dqn=double_dqn,
             run_name=run_name,
+            seed=seed,
+            deterministic=deterministic,
         )
+        configure_training_rng(seed, deterministic)
         self.num_envs = num_envs
         self.vec_env = self._make_vec_env(num_envs)
         n_actions = self.vec_env.single_action_space.n
@@ -150,6 +156,7 @@ class SpaceInvaderAgent:
         self.TargetModel = CNNModelPY(n_actions, device=self.device)
         self.TargetModel.set_weights(self.MainModel.get_weights())
 
+        self._initial_env_seed = seed
         self.Preprocessor = Preprocessor()
         self.ReplayMemory = VectorizedReplayMemory(self.num_envs, self.memory_size, self.batch_size)
         self.ExploreVsExploit = ExplorationVsExploitation(self.MainModel, n_actions)
@@ -253,7 +260,10 @@ class SpaceInvaderAgent:
             if self._replay_restored_unmarked:
                 self.ReplayMemory.mark_restart_boundaries()
                 self._replay_restored_unmarked = False
-            curr_states, info = self.Preprocessor.initialize_state_vec(self.vec_env)
+            # Gymnasium gives worker i the initial seed + i; later resets continue its RNG.
+            observations, info = self.vec_env.reset(seed=self._initial_env_seed)
+            self._initial_env_seed = None
+            curr_states = self.Preprocessor.initialize_state_vec(observations)
             prev_lives = array(info["lives"])
             episode_rewards = np_zeros(self.num_envs)
             reset_pending = np.zeros(self.num_envs, dtype=bool)
@@ -420,6 +430,8 @@ class SpaceInvaderAgent:
         def write_components(generation):
             self.save_model(str(generation / "model"))
             self.save_train_history(str(generation / "history"))
+            with (generation / 'training_rng.pkl').open('wb') as file:
+                pickle.dump(training_rng_state(), file)
 
         if self.checkpoint_path and Path(path).resolve() != Path(self.checkpoint_path).resolve():
             raise ValueError("Save to the configured checkpoint_path so the checkpoint includes its metrics.")
@@ -502,6 +514,8 @@ class SpaceInvaderAgent:
         if self.checkpoint_path:
             reconcile_metrics(Path(path) / "metrics", Path(self.checkpoint_path) / "metrics", manifest["metric_rows"])
             self._metrics_rows = manifest["metric_rows"].copy()
+        with (generation / 'training_rng.pkl').open('rb') as file:
+            restore_training_rng(pickle.load(file))
 
     def load_replay_memory(self, path):
         self.ReplayMemory.load_replay_memory(path)

@@ -79,15 +79,10 @@ class Preprocessor:
 
         return cat([processed_fr] * 4, axis=0), info
 
-    def initialize_state_vec(self, vec_env):
-        """
-        Vectorized `initialize_state`: builds the first stacked state (num_envs, 4, H, W)
-        for every sub-env at once, as 4 copies of each sub-env's first post-reset frame.
-        """
-        obs, info = vec_env.reset()
-        processed = stack([self.preprocess_frame(frame) for frame in obs])
-
-        return cat([processed] * 4, dim=1), info
+    def initialize_state_vec(self, observations):
+        """Build each game's initial four-frame stack from its first observation."""
+        processed = stack([self.preprocess_frame(frame) for frame in observations])
+        return cat([processed] * 4, dim=1)
 
     def crop_frame(self,
                    frame,

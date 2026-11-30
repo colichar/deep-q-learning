@@ -1,6 +1,7 @@
 """Checkpoint round-trip tests without ALE environments."""
 import csv
 import pickle
+import random
 from unittest.mock import Mock
 
 import numpy as np
@@ -49,6 +50,20 @@ def _record_training(agent):
 
 def _published(path):
     return CheckpointStore(path).current()
+
+
+def test_checkpoint_restores_next_learner_rng_draws(tmp_path):
+    def draws():
+        cuda_draws = [torch.rand(4, device=f'cuda:{i}').tolist() for i in range(torch.cuda.device_count())]
+        return random.random(), np.random.random(4).tolist(), torch.rand(4).tolist(), cuda_draws
+
+    agent = _agent(1)
+    draws()
+    agent.save(tmp_path, write_replay_memory=False)
+    expected = draws()
+    resumed = _agent(1)
+    resumed.load(tmp_path)
+    assert draws() == expected
 
 
 @pytest.mark.parametrize("write_replay_memory", [True, False])
@@ -303,9 +318,11 @@ def _training_agent(num_envs, memory_warmup, average_loss_freq):
     states = torch.zeros(num_envs, 4, 84, 84, dtype=torch.uint8)
     frames = torch.zeros(num_envs, 84, 84, dtype=torch.uint8)
     info = {"lives": np.full(num_envs, 3)}
-    agent.vec_env = None
+    agent.vec_env = Mock()
+    agent._initial_env_seed = None
     agent.Preprocessor = Mock()
-    agent.Preprocessor.initialize_state_vec.return_value = (states, info)
+    agent.vec_env.reset.return_value = (None, info)
+    agent.Preprocessor.initialize_state_vec.return_value = states
     agent.Preprocessor.step_with_skip_vec.return_value = (
         None, np.ones(num_envs), np.zeros(num_envs, dtype=bool), np.zeros(num_envs, dtype=bool), info,
     )

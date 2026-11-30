@@ -5,6 +5,7 @@ NEXT_STEP auto-reset re-randomizes every episode's start during training, not ju
 first.
 """
 import gymnasium as gym
+import numpy as np
 
 from src.utils.space_invaders import NoopResetEnv
 
@@ -20,6 +21,7 @@ class ScriptedEnv(gym.Env):
         self.t = 0
 
     def reset(self, seed=None, options=None):
+        super().reset(seed=seed)
         self.reset_count += 1
         self.t = 0
         return [self.t], {"reset_count": self.reset_count}
@@ -29,32 +31,18 @@ class ScriptedEnv(gym.Env):
         return [self.t], 0.0, self.t >= self.episode_length, False, {"reset_count": self.reset_count}
 
 
-def test_reset_takes_randint_4_31_noop_steps(monkeypatch):
-    monkeypatch.setattr("src.agent.agent.random.randint", lambda lo, hi: 12)
-
+def test_reset_uses_the_environment_rng_and_advances_it_between_episodes():
     env = NoopResetEnv(ScriptedEnv())
-    obs, info = env.reset()
-
-    assert obs == [12]
-
-
-def test_reset_re_randomizes_the_noop_count_every_call(monkeypatch):
-    counts = iter([4, 20])
-    monkeypatch.setattr("src.agent.agent.random.randint", lambda lo, hi: next(counts))
-
-    env = NoopResetEnv(ScriptedEnv())
-    first_obs, _ = env.reset()
+    expected = np.random.default_rng(42).integers(4, 31, size=2)
+    first_obs, _ = env.reset(seed=42)
     second_obs, _ = env.reset()
 
-    assert first_obs == [4]
-    assert second_obs == [20]
+    assert [first_obs[0], second_obs[0]] == expected.tolist()
 
 
-def test_reset_recovers_from_termination_during_the_noop_warmup(monkeypatch):
-    monkeypatch.setattr("src.agent.agent.random.randint", lambda lo, hi: 10)
-
+def test_reset_recovers_from_termination_during_the_noop_warmup():
     # episode_length=3 means the no-op warmup itself terminates the episode partway
-    # through its 10 no-op steps; reset() must re-reset and keep going rather than crash.
+    # through its no-op steps; reset() must re-reset and keep going rather than crash.
     env = NoopResetEnv(ScriptedEnv(episode_length=3))
     obs, info = env.reset()
 

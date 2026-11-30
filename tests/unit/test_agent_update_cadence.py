@@ -12,12 +12,14 @@ def _training_agent(num_envs, ticks, update_freq, memory_warmup=0,
                     completed_transitions=0, replay_count=0):
     agent = SpaceInvaderAgent.__new__(SpaceInvaderAgent)
     agent.num_envs = num_envs
-    agent.vec_env = None
+    agent.vec_env = Mock()
+    agent._initial_env_seed = None
     agent.Preprocessor = Mock()
     states = torch.zeros(num_envs, 4, 84, 84, dtype=torch.uint8)
     frames = torch.zeros(num_envs, 84, 84, dtype=torch.uint8)
     info = {"lives": np.full(num_envs, 3)}
-    agent.Preprocessor.initialize_state_vec.return_value = (states, info)
+    agent.vec_env.reset.return_value = (None, info)
+    agent.Preprocessor.initialize_state_vec.return_value = states
     agent.Preprocessor.step_with_skip_vec.return_value = (
         None, np.zeros(num_envs), np.zeros(num_envs, dtype=bool),
         np.zeros(num_envs, dtype=bool), info,

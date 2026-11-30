@@ -22,6 +22,9 @@ def parse_args():
     parser.add_argument('--save-path', type=Path, help='Explicit checkpoint destination.')
     parser.add_argument('--resume-from', type=Path, help='Continue from a published checkpoint here.')
     parser.add_argument('--run-name', help='Fresh run directory name under results/outputs/.')
+    parser.add_argument('--seed', type=int, help='Initial training seed (0 to 2**32 - 1), including parallel games.')
+    parser.add_argument('--deterministic', action=argparse.BooleanOptionalAction,
+                        help='Require deterministic PyTorch operations. Requires --seed or a seed in the config.')
     parser.add_argument('--optimizer', choices=['adam', 'rmsprop'])
     parser.add_argument('--double-dqn', action=argparse.BooleanOptionalAction, help='Enable or disable Double DQN.')
     parser.add_argument('--learning-rate', type=float)
