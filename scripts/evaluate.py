@@ -36,7 +36,7 @@ def main():
     checkpoint_path = os.path.abspath(args.checkpoint)
 
     print(f"Playing {args.episodes} episode(s) from {checkpoint_path}...")
-    rewards = Evaluator(checkpoint_path).evaluate(args.episodes, output_dir=REPO_ROOT)
+    rewards = Evaluator(checkpoint_path).evaluate_rewards(args.episodes, output_dir=REPO_ROOT)
 
     for i, reward in enumerate(rewards, start=1):
         print(f"Episode {i}: reward {reward} -> eval_{i}_{reward}.gif")

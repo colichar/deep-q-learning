@@ -50,7 +50,7 @@ def test_evaluates_published_main_weights_in_one_env(tmp_path, monkeypatch):
                 'gymnasium.vector.SyncVectorEnv', 'gymnasium.vector.AsyncVectorEnv'):
         monkeypatch.setattr(f'{cls}.__init__', Mock(side_effect=AssertionError(f'unexpected {cls}')))
 
-    assert Evaluator(tmp_path).evaluate(2, tmp_path) == [10., 10.]
+    assert Evaluator(tmp_path).evaluate_rewards(2, tmp_path) == [10., 10.]
 
     factory.assert_called_once_with()
     assert env.closed
@@ -64,5 +64,33 @@ def test_closes_env_if_checkpoint_load_fails(tmp_path, monkeypatch):
     env = TwoGames()
     monkeypatch.setattr('src.agent.evaluator.make_space_invaders_env', lambda: env)
     with pytest.raises(FileNotFoundError, match='current.json'):
-        Evaluator(tmp_path).evaluate(1)
+        Evaluator(tmp_path).evaluate_rewards(1)
     assert env.closed
+
+
+def write_states_dataset(path, n_frames):
+    np.savez(path, frames=np.zeros((n_frames, 84, 84), dtype=np.uint8), boundary=np.zeros(n_frames, dtype=bool))
+
+
+def test_mean_max_q_value_averages_over_states(tmp_path, monkeypatch):
+    model = Mock(device=torch.device('cpu'))
+    model.best_reward.side_effect = [torch.tensor([1., 2.]), torch.tensor([3.])]
+    monkeypatch.setattr('src.agent.evaluator.load_main_network', lambda path: model)
+    dataset = tmp_path / 'states.npz'
+    write_states_dataset(dataset, 6)
+
+    # Three states in batches of two and one; batch means would give 2.25.
+    assert Evaluator(tmp_path).evaluate_mean_max_Q_value(dataset, batch_size=2) == 2.0
+    assert [call.args[0].shape for call in model.best_reward.call_args_list] == [(2, 4, 84, 84), (1, 4, 84, 84)]
+
+
+def test_mean_max_q_value_uses_published_weights(tmp_path):
+    model = CNNModelPY(3, device=torch.device('cpu'))
+    with torch.no_grad():
+        model.fc2.weight.zero_()
+        model.fc2.bias.copy_(torch.tensor([1., 2., 3.]))
+    CheckpointStore(tmp_path).publish({'num_envs': 4}, lambda gen: model.save_model(str(gen / 'model')))
+    dataset = tmp_path / 'states.npz'
+    write_states_dataset(dataset, 6)
+
+    assert Evaluator(tmp_path).evaluate_mean_max_Q_value(dataset) == 3.0
