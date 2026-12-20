@@ -5,7 +5,7 @@ import numpy as np
 import pytest
 import torch
 
-from scripts import generate_dataset
+from src.utils import evaluation_dataset
 
 
 def test_generate_evaluation_dataset(tmp_path, monkeypatch):
@@ -23,8 +23,8 @@ def test_generate_evaluation_dataset(tmp_path, monkeypatch):
             (frame(30), 0, True, False, {"lives": 0}),
             (frame(50), 0, False, True, {"lives": 3}),
         ]
-        monkeypatch.setattr(generate_dataset, "make_space_invaders_training_env", lambda: env)
-        generate_dataset.generate_evaluation_dataset(7, path, seed=17)
+        monkeypatch.setattr(evaluation_dataset, "make_space_invaders_training_env", lambda: env)
+        evaluation_dataset.generate_evaluation_dataset(7, path, seed=17)
         env.close.assert_called_once()
         assert [call.kwargs.get("seed") for call in env.reset.call_args_list] == [17, None, None]
         actions = [call.args[0] for call in env.step.call_args_list]
@@ -62,7 +62,7 @@ def test_load_evaluation_dataset(tmp_path, length, flagged, starts):
     path = tmp_path / "states.npz"
     np.savez(path, frames=frames, boundary=boundary)
 
-    states = list(generate_dataset.load_evaluation_dataset(path))
+    states = list(evaluation_dataset.load_evaluation_dataset(path))
     assert len(states) == len(starts)
     for state, start in zip(states, starts):
         assert isinstance(state, torch.Tensor)
