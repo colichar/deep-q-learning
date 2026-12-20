@@ -1,4 +1,4 @@
-import os, random, numpy as np
+import os, random, numpy as np, torch
 from uuid import uuid4
 from src.utils.space_invaders import make_space_invaders_training_env
 from src.utils.preprocessor import Preprocessor
@@ -63,10 +63,30 @@ def generate_evaluation_dataset(max_eval_frames, path, seed=42):
         frame_count=len(frames),
     )
 
-    
+def load_evaluation_dataset(path):
+    """Yield overlapping four-frame states from a held-out dataset in chronological order.
+
+    Parameters:
+    - path (str or os.PathLike): The ``.npz`` file written by ``generate_evaluation_dataset``.
+
+    Yields:
+    - torch.Tensor: Four consecutive uint8 frames, oldest first, with shape
+      ``(4, 84, 84)``. Only complete windows are used, without reset padding.
+      A boundary flag on any of the four frames excludes the entire window.
+    """
+    with np.load(path, allow_pickle=False) as evaluation_dataset:
+        frames = evaluation_dataset["frames"]
+        boundary = evaluation_dataset["boundary"]
+
+        for pointer in range(len(frames) - 3):
+            if boundary[pointer:pointer+4].any():
+                continue
+            
+            state = torch.from_numpy(frames[pointer:pointer+4])
+
+            yield state
 
     
 
         
-
 
