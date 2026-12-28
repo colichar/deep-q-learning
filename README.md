@@ -130,12 +130,14 @@ adds one main-network forward pass per training update.
 ## Evaluate a checkpoint
 
 ```sh
-uv run python scripts/evaluate.py --checkpoint results/outputs/example --episodes 3
+uv run python scripts/evaluate.py --checkpoint results/outputs/example --seeds 1 2 3 --epsilon 0.05
 ```
 
 Pass the checkpoint directory containing `current.json`. The evaluator uses the published main
-network to play one game at a time. It prints the
-reward for each episode and saves `eval_<episode>_<reward>.gif` in the repository root.
+network to play one full game per seed (or `--episodes`, defaulting to 5), using an isolated
+per-episode RNG for epsilon-greedy action selection (`--epsilon`, default `0.0`). It prints each
+episode's raw score and their mean. GIF recording is disabled by default; pass `--save-gifs`
+(and optionally `--output-dir`) to write `eval_<episode>_<score>.gif` files.
 
 ## Tests
 

@@ -69,12 +69,12 @@ class Preprocessor:
         """Step workers that each own their action repeat and flicker removal."""
         return vec_env.step(actions)
 
-    def initialize_state(self, env):
+    def initialize_state(self, env, seed=None):
         """
         Initializes the first state of an episode as 4 copies of the first post-reset
         frame.
         """
-        obs, info = env.reset()
+        obs, info = env.reset() if seed is None else env.reset(seed=seed)
         processed_fr = self.preprocess_frame(obs)
 
         return cat([processed_fr] * 4, axis=0), info
