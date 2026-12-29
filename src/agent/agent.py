@@ -1,6 +1,7 @@
 from src.utils.preprocessor import Preprocessor
 from src.utils.replay_memory import VectorizedReplayMemory
 from src.utils.checkpoint_store import CheckpointStore
+from src.utils.weights_store import DEFAULT_METRIC, WeightsStore, validate_evaluation
 from src.utils.training_config import TrainingConfig
 from src.utils.training_rng import configure_training_rng, restore_training_rng, training_rng_state
 from src.utils.metrics_history import METRICS_HEADERS, reconcile_metrics
@@ -86,6 +87,10 @@ class ExplorationVsExploitation:
 
 
 class SpaceInvaderAgent:
+    best_eval_score: float | None = None
+    best_eval_transitions: int | None = None
+    periodic_weights_freq: int | None = None
+
     def __init__(
             self,
             learning_rate=0.00025,
@@ -107,6 +112,7 @@ class SpaceInvaderAgent:
             run_name=None,
             seed=None,
             deterministic=False,
+            periodic_weights_freq=None,
     ):
         self.config = TrainingConfig(
             learning_rate=learning_rate,
@@ -121,6 +127,7 @@ class SpaceInvaderAgent:
             discount=discount,
             checkpoint_freq=checkpoint_freq,
             replay_checkpoint_freq=replay_checkpoint_freq,
+            periodic_weights_freq=periodic_weights_freq,
             optimizer=optimizer,
             num_envs=num_envs,
             double_dqn=double_dqn,
@@ -149,6 +156,7 @@ class SpaceInvaderAgent:
         self.checkpoint_freq = checkpoint_freq
         self.replay_checkpoint_freq = self.config.replay_checkpoint_freq
         self.checkpoint_path = checkpoint_path
+        self.periodic_weights_freq = periodic_weights_freq
 
         self.device = torch_device("cuda" if is_available() else "cpu")
 
@@ -355,6 +363,12 @@ class SpaceInvaderAgent:
                         self.rewards.append(episode_rewards[env_idx])
                         episode_rewards[env_idx] = 0
 
+                if self.checkpoint_path and self.periodic_weights_freq is not None and self._freq_due(
+                        transition_num, self.num_envs, self.periodic_weights_freq):
+                    WeightsStore(self.checkpoint_path).save_snapshot(
+                        self.MainModel.state_dict(), self.completed_transitions
+                    )
+
                 if self.checkpoint_path and self._freq_due(transition_num, self.num_envs, self.checkpoint_freq):
                     print(f"Checkpointing at transition {self.completed_transitions}...")
                     write_replay = self._freq_due(transition_num, self.num_envs, self.replay_checkpoint_freq)
@@ -414,6 +428,28 @@ class SpaceInvaderAgent:
         ax2.plot(self.rewards, 'o')
         fig.tight_layout()
 
+    def record_evaluation(self, evaluation_score, completed_transitions=None, metric=DEFAULT_METRIC) -> bool:
+        """Record the current network's mean raw full-game score on fixed evaluation seeds."""
+        count = self.completed_transitions if completed_transitions is None else completed_transitions
+        validate_evaluation(evaluation_score, count)
+        if self.best_eval_score is not None and evaluation_score <= self.best_eval_score:
+            return False
+        if self.checkpoint_path:
+            store = WeightsStore(self.checkpoint_path)
+            if not store.record_best(self.MainModel.state_dict(), evaluation_score, count, metric):
+                self._restore_best(store)
+                return False
+        self.best_eval_score = float(evaluation_score)
+        self.best_eval_transitions = count
+        return True
+
+    def _restore_best(self, store):
+        # A better evaluation may have been published after the last training checkpoint.
+        best = store.best_metadata()
+        if best and (self.best_eval_score is None or best["evaluation_score"] > self.best_eval_score):
+            self.best_eval_score = best["evaluation_score"]
+            self.best_eval_transitions = best["completed_transitions"]
+
     def save(self,
              path,
              write_replay_memory=True,
@@ -462,6 +498,8 @@ class SpaceInvaderAgent:
 
         train_history = {
             "completed_transitions": self.completed_transitions,
+            "best_eval_score": self.best_eval_score,
+            "best_eval_transitions": self.best_eval_transitions,
             "averaged_losses": self.averaged_losses,
             "transition_nums": self.transition_nums,
             "losses": self.losses,
@@ -517,6 +555,13 @@ class SpaceInvaderAgent:
         with (generation / 'training_rng.pkl').open('rb') as file:
             restore_training_rng(pickle.load(file))
 
+        weights = WeightsStore(path)
+        if self.checkpoint_path and Path(path).resolve() != Path(self.checkpoint_path).resolve():
+            destination = WeightsStore(self.checkpoint_path)
+            weights.copy_best_to(destination)
+            weights = destination
+        self._restore_best(weights)
+
     def load_replay_memory(self, path):
         self.ReplayMemory.load_replay_memory(path)
 
@@ -557,3 +602,5 @@ class SpaceInvaderAgent:
         self.cumulative_wall_clock_seconds = train_history.get("cumulative_wall_clock_seconds", 0.0)
 
         self.completed_transitions = train_history["completed_transitions"]
+        self.best_eval_score = train_history.get("best_eval_score")
+        self.best_eval_transitions = train_history.get("best_eval_transitions")
