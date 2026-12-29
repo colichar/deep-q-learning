@@ -7,18 +7,22 @@ import itertools
 
 from src.models.cnn import CNNModelPY
 from src.utils.checkpoint_store import CheckpointStore
+from src.utils.weights_store import resolve_model_path
 from src.utils.preprocessor import Preprocessor
 from src.utils.space_invaders import make_space_invaders_env
 from src.utils.evaluation_dataset import load_evaluation_dataset
 
 
 def load_main_network(checkpoint_path):
-    generation, _ = CheckpointStore(checkpoint_path).current()
+    path = resolve_model_path(Path(checkpoint_path))
+    if path.is_dir():
+        generation, _ = CheckpointStore(path).current()
+        path = generation / 'model' / 'model.pth'
     # Map on CPU so unused optimizer tensors are neither paged in nor copied to the GPU.
-    checkpoint = torch.load(generation / 'model' / 'model.pth', map_location='cpu', mmap=True, weights_only=True)
-    n_actions = checkpoint['model_state_dict']['fc2.weight'].shape[0]
-    model = CNNModelPY(n_actions, optimizer=None)
-    model.load_state_dict(checkpoint['model_state_dict'])
+    checkpoint = torch.load(path, map_location='cpu', mmap=True, weights_only=True)
+    weights = checkpoint.get('model_state_dict', checkpoint)
+    model = CNNModelPY(weights['fc2.weight'].shape[0], optimizer=None)
+    model.load_state_dict(weights)
     return model.eval()
 
 

@@ -13,6 +13,7 @@ from src.models.cnn import CNNModelPY
 from src.utils.checkpoint_store import CheckpointStore
 from src.utils.replay_memory import VectorizedReplayMemory
 from src.utils.training_config import TrainingConfig
+from src.utils.weights_store import WeightsStore
 
 
 def _agent(num_envs, optimizer="adam"):
@@ -478,3 +479,77 @@ def test_resume_marks_restart_boundary_once_per_load(tmp_path):
     resumed.train()
     for buffer, first_run in zip(resumed.ReplayMemory.buffers, boundary_after_first):
         np.testing.assert_array_equal(buffer.boundary, first_run)
+
+
+@pytest.mark.parametrize("branch", [False, True])
+@pytest.mark.parametrize("ahead", [False, True])
+def test_best_evaluation_survives_resume(tmp_path, branch, ahead):
+    source = tmp_path / "run"
+    destination = tmp_path / "branch" if branch else source
+    agent = _agent(1)
+    agent.checkpoint_path = source
+    agent.completed_transitions = 10
+    assert agent.record_evaluation(12.5)
+    agent.save(source, write_replay_memory=False)
+    if ahead:
+        with torch.no_grad():
+            agent.MainModel.fc2.bias.add_(1)
+        assert agent.record_evaluation(15, completed_transitions=20)
+    score, count = (15, 20) if ahead else (12.5, 10)
+    original = WeightsStore(source)
+    best_bytes = (original.best / "model.pth").read_bytes()
+    metadata = original.best_metadata()
+    pointer = (source / "current.json").read_bytes()
+
+    resumed = _agent(1)
+    resumed.checkpoint_path = destination
+    resumed.load(source)
+    assert resumed.completed_transitions == 10
+    assert (resumed.best_eval_score, resumed.best_eval_transitions) == (score, count)
+    if branch:
+        resumed.save(destination)
+    store = WeightsStore(destination)
+    with torch.no_grad():
+        resumed.MainModel.fc2.bias.add_(5)
+    resumed.completed_transitions = 30
+    assert not resumed.record_evaluation(score - 1)
+    assert not resumed.record_evaluation(score)
+    assert store.best_metadata() == metadata
+    assert (store.best / "model.pth").read_bytes() == best_bytes
+    assert resumed.record_evaluation(score + 1)
+    assert store.best_metadata()["completed_transitions"] == 30
+    assert store.best_metadata()["evaluation_score"] == score + 1
+    weights = torch.load(store.best / "model.pth", weights_only=True)
+    assert torch.equal(weights["fc2.bias"], resumed.MainModel.fc2.bias)
+    assert (source / "current.json").read_bytes() == pointer
+    if branch:
+        assert original.best_metadata() == metadata
+        assert (original.best / "model.pth").read_bytes() == best_bytes
+
+
+def test_history_preserves_best_without_a_weights_directory(tmp_path):
+    agent = _agent(1)
+    assert agent.record_evaluation(7.5, completed_transitions=3)
+    agent.save(tmp_path, write_replay_memory=False)
+    resumed = _agent(1)
+    resumed.load(tmp_path)
+    assert (resumed.best_eval_score, resumed.best_eval_transitions) == (7.5, 3)
+    assert not resumed.record_evaluation(6)
+    with pytest.raises(ValueError, match="evaluation_score"):
+        resumed.record_evaluation(float("nan"))
+    assert not (tmp_path / "weights").exists()
+
+
+@pytest.mark.parametrize("frequency, expected", [(None, []), (4, ["weights_6.pth", "weights_9.pth"])])
+def test_periodic_weights_follow_vector_ticks_without_checkpoint(tmp_path, frequency, expected):
+    agent = _training_agent(3, memory_warmup=100, average_loss_freq=100)
+    agent.checkpoint_path = tmp_path
+    agent.checkpoint_freq = 100
+    agent.periodic_weights_freq = frequency
+    agent.train()
+    store = WeightsStore(tmp_path)
+    assert [path.name for path in store.list_snapshots()] == expected
+    assert store.path.exists() == bool(expected)
+    assert not (tmp_path / "current.json").exists()
+    for path in store.list_snapshots():
+        assert torch.load(path, weights_only=True).keys() == agent.MainModel.state_dict().keys()

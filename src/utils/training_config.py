@@ -23,6 +23,7 @@ class TrainingConfig:
     run_name: str | None = None
     seed: int | None = None
     deterministic: bool = False
+    periodic_weights_freq: int | None = None
 
     def __post_init__(self):
         if self.seed is not None and (type(self.seed) is not int or not 0 <= self.seed < 2**32):
@@ -33,7 +34,9 @@ class TrainingConfig:
             object.__setattr__(self, 'replay_checkpoint_freq', self.checkpoint_freq)
         for field in fields(self):
             value = getattr(self, field.name)
-            if field.type is int or field.name == 'replay_checkpoint_freq':
+            if field.name == 'periodic_weights_freq' and value is None:
+                continue
+            if field.type is int or field.name in ('replay_checkpoint_freq', 'periodic_weights_freq'):
                 minimum = 0 if field.name in ('memory_warmup', 'max_train_transitions') else 1
                 if type(value) is not int or value < minimum:
                     raise ValueError(f'{field.name} must be an integer >= {minimum}')
@@ -53,7 +56,7 @@ class TrainingConfig:
 
     def check_resume(self, saved):
         operational = {'max_train_transitions', 'log_freq', 'average_loss_freq', 'checkpoint_freq',
-                       'replay_checkpoint_freq', 'run_name'}
+                       'replay_checkpoint_freq', 'periodic_weights_freq', 'run_name'}
         for name, value in asdict(self).items():
             if name not in operational and saved[name] != value:
                 raise ValueError(f'Cannot resume with {name}={value!r}; checkpoint uses {saved[name]!r}')

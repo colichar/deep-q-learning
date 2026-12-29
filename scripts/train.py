@@ -40,6 +40,11 @@ def parse_args():
     parser.add_argument('--average-loss-freq', type=int)
     parser.add_argument('--checkpoint-freq', type=int)
     parser.add_argument('--replay-checkpoint-freq', type=int, help='Defaults to the checkpoint interval.')
+    weights = parser.add_mutually_exclusive_group()
+    weights.add_argument('--periodic-weights-freq', type=int,
+                         help='Save main-network weights every N transitions (off by default).')
+    weights.add_argument('--no-periodic-weights', dest='periodic_weights_freq', action='store_const', const=None,
+                         help='Disable snapshots inherited from a config or checkpoint.')
     return parser.parse_args()
 
 

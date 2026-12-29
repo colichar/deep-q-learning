@@ -202,3 +202,25 @@ def test_resume_rejects_incompatible_cli_before_agent_creation(tmp_path, monkeyp
     with pytest.raises(ValueError, match='Cannot resume'):
         train.main()
     agent_class.assert_not_called()
+
+
+@pytest.mark.parametrize("frequency", [0, -1, True, 1.5, "5"])
+def test_periodic_weights_requires_a_positive_integer(frequency):
+    with pytest.raises(ValueError, match="periodic_weights_freq"):
+        TrainingConfig(periodic_weights_freq=frequency)
+
+
+@pytest.mark.parametrize("saved, flags, expected", [
+    (None, [], None),
+    (None, ["--periodic-weights-freq", "7"], 7),
+    (7, [], 7),
+    (7, ["--periodic-weights-freq", "1"], 1),
+    (7, ["--no-periodic-weights"], None),
+])
+def test_resume_can_change_periodic_weights(tmp_path, monkeypatch, saved, flags, expected):
+    publish_config(tmp_path, periodic_weights_freq=saved)
+    monkeypatch.setattr(sys, "argv", ["train.py", "--resume-from", str(tmp_path), *flags])
+    agent_class = MagicMock()
+    monkeypatch.setattr(train, "SpaceInvaderAgent", agent_class)
+    train.main()
+    assert agent_class.call_args.kwargs["periodic_weights_freq"] == expected
